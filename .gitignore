@@ -1,7 +1,15 @@
+# Dependencias y resultado de compilar: se regeneran con npm
 node_modules/
 dist/
+
+# Claves de cada quien (la plantilla pública es .env.example)
 .env
 .env.local
-.DS_Store
+
+# Solo en esta máquina: notas, versión vieja y configuración del editor
+personal/
+legacy/
 documentacion.md
+CLAUDE.md
 .claude/
+.DS_Store

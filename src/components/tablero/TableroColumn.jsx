@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { getCategory } from "../../data/categories.js";
 import { TIPIFICADO_ICON } from "../../data/tipificados.js";
-import { deadlineChipClass, deadlineVerb, projectNameFor } from "../../data/businessRules.js";
+import { deadlineChipClass, deadlineVerb, projectNameFor, temporalidadNivel, TEMPORALIDAD_COLOR } from "../../data/businessRules.js";
 import { shortDateStr } from "../../data/dateUtils.js";
 import { COLUMN_DRAG_TYPE } from "../../hooks/useColumnLayout.js";
 
@@ -14,7 +14,7 @@ import { COLUMN_DRAG_TYPE } from "../../hooks/useColumnLayout.js";
 // completa entre sus compañeras del mismo grupo (arrastrar-y-soltar sobre
 // otra cabecera); expanded/onToggleExpand vienen de useColumnLayout, en
 // App.jsx/TableroView, para que se recuerden por navegador.
-export function TableroColumn({ tip, list, onDropItem, todayStr, projects, expanded, onToggleExpand, onMoveColumn, onOpenDetail, dragGhost }) {
+export function TableroColumn({ tip, list, onDropItem, todayStr, currentMonthKey, currentWeekStart, projects, expanded, onToggleExpand, onMoveColumn, onOpenDetail, dragGhost }) {
   const capLabel = tip.cap != null ? `${list.length}/${tip.cap}` : `${list.length}`;
   const [draggingId, setDraggingId] = useState(null);
   const [dragOverId, setDragOverId] = useState(null);
@@ -63,12 +63,14 @@ export function TableroColumn({ tip, list, onDropItem, todayStr, projects, expan
         {list.length === 0 ? (
           <div className="empty-state" style={{ margin: 8 }}>Vacío por ahora. Arrastra un pendiente aquí.</div>
         ) : (
-          list.map((item, idx) => {
+          list.map((item) => {
             const cat = getCategory(item.category);
             const proj = projectNameFor(projects, item);
-            const color = item.deadline
-              ? (deadlineChipClass(item.deadline, todayStr).includes("soon") ? "var(--sema-red)" : deadlineChipClass(item.deadline, todayStr).includes("week") ? "var(--sema-yellow)" : "var(--sema-green)")
-              : (idx < 2 ? "var(--sema-red)" : idx < 5 ? "var(--sema-yellow)" : "var(--sema-green)");
+            // Color de temporalidad — misma regla que el Árbol (ver
+            // temporalidadNivel). Antes dependía de la posición en la columna
+            // (los 2 primeros rojos) o de la fecha límite, y confundía.
+            const nivel = temporalidadNivel(item, currentMonthKey, currentWeekStart);
+            const color = TEMPORALIDAD_COLOR[nivel];
             return (
               <div
                 className={`tab-row ${dragOverId === item.id && draggingId && draggingId !== item.id ? "drag-over" : ""}`}
@@ -101,7 +103,7 @@ export function TableroColumn({ tip, list, onDropItem, todayStr, projects, expan
                 onDragEnd={() => { setDraggingId(null); setDragOverId(null); dragGhost.end(); }}
                 style={{ opacity: draggingId === item.id ? 0.35 : 1, cursor: "pointer" }}
               >
-                <span className="sema-dot" style={{ background: color, color }} />
+                <span className={`sema-dot ${nivel === "atrasado" ? "node-pulse-red node-grow" : ""}`} style={{ background: color, color }} title={nivel === "atrasado" ? "Atrasado" : undefined} />
                 <div className="tab-row-body">
                   <div className="tab-row-name">{item.name}</div>
                   <div className="tab-row-meta">

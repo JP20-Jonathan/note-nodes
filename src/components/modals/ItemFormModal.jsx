@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { CATEGORIES, PROJECT_FIELD_BY_CATEGORY } from "../../data/categories.js";
+import { UNCATEGORIZED_ID } from "../../data/categories.js";
 import { TIPIFICADOS, getTipificado } from "../../data/tipificados.js";
 import { anchorFor, countActiveForCap, isDuplicateTitle } from "../../data/businessRules.js";
 import { draftNodeKey, listDrafts, saveDraft, discardDraft, newDraftId } from "../../data/itemDrafts.js";
 import { RichTextField } from "../RichTextField.jsx";
 
-export function ItemFormModal({ formState, currentMonthKey, nextMonthKey, currentWeekStart, nextWeekStart, items, projects, onEnsureProject, onCancel, onSubmit }) {
+export function ItemFormModal({ formState, categories, currentMonthKey, nextMonthKey, currentWeekStart, nextWeekStart, items, projects, onEnsureProject, onCancel, onSubmit }) {
   const editing = formState.mode === "edit";
   const existing = formState.item;
   // Borradores: solo aplica a "crear" (editar un pendiente ya guardado no
@@ -16,6 +16,8 @@ export function ItemFormModal({ formState, currentMonthKey, nextMonthKey, curren
   const resume = !editing ? formState.resumeDraft : null;
   const nodeKey = !editing ? draftNodeKey(formState.defaultCategory, formState.defaultProject) : null;
   const draftIdRef = useRef(resume ? resume.id : null);
+  const pendingDraftRef = useRef(null);
+  const submittedRef = useRef(false);
   const [existingDraftsAtOpen] = useState(() => (!editing && !resume ? listDrafts(nodeKey) : []));
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const mostRecentDraft = existingDraftsAtOpen.length > 0
@@ -23,11 +25,17 @@ export function ItemFormModal({ formState, currentMonthKey, nextMonthKey, curren
     : null;
 
   const [name, setName] = useState(resume ? resume.name : (existing ? existing.name : ""));
-  const [category, setCategory] = useState(resume ? resume.category : (existing ? existing.category : (formState.defaultCategory || CATEGORIES[0].id)));
-  // Solo CESDE (como "Área"), Proyectos Propios y Diseño tienen este campo.
-  // Diseño no tiene su propia lista: usa la de Proyectos Propios, porque un
-  // diseño suele ser parte de un proyecto propio.
-  const projectField = PROJECT_FIELD_BY_CATEGORY[category];
+  // Si la categoría guardada (en un borrador viejo, por ejemplo) ya se
+  // eliminó, se arranca en "Sin categorizar" en vez de un valor inválido.
+  const [category, setCategory] = useState(() => {
+    const wanted = resume ? resume.category : (existing ? existing.category : formState.defaultCategory);
+    return categories.some((c) => c.id === wanted) ? wanted : UNCATEGORIZED_ID;
+  });
+  // Solo las categorías que agrupan en proyectos/áreas tienen este campo
+  // (ver projectField en categories.js). Diseño no tiene su propia lista:
+  // usa la de Proyectos Propios, porque un diseño suele ser parte de un
+  // proyecto propio.
+  const projectField = (categories.find((c) => c.id === category) || {}).projectField || null;
   const categoryProjects = projectField ? (projects[projectField.sourceCategory] || []) : [];
   const [projectChoice, setProjectChoice] = useState(() => {
     if (resume) return resume.projectChoice;
@@ -53,16 +61,24 @@ export function ItemFormModal({ formState, currentMonthKey, nextMonthKey, curren
   // de crear uno nuevo por cada cambio.
   useEffect(() => {
     if (editing || !name.trim()) return;
-    const timer = setTimeout(() => {
+    const write = () => {
+      pendingDraftRef.current = null;
+      if (submittedRef.current) return;
       if (!draftIdRef.current) draftIdRef.current = newDraftId();
       saveDraft(nodeKey, {
         id: draftIdRef.current, name, category, projectChoice, newProjectName,
         tipificado, deadline, showDeadline, notes, updatedAt: Date.now(),
       });
-    }, 500);
+    };
+    pendingDraftRef.current = write;
+    const timer = setTimeout(write, 500);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, name, category, projectChoice, newProjectName, tipificado, deadline, showDeadline, notes]);
+
+  // Si el formulario se cierra antes de que pase el medio segundo de espera,
+  // lo último que se escribió igual queda guardado en el borrador.
+  useEffect(() => () => { if (pendingDraftRef.current) pendingDraftRef.current(); }, []);
 
   function resumeFromDraft(draft) {
     setName(draft.name);
@@ -141,6 +157,7 @@ export function ItemFormModal({ formState, currentMonthKey, nextMonthKey, curren
         anchorMonth, anchorWeek, deadline: showDeadline && deadline ? deadline : null,
         notes: notes.trim() || null,
       });
+      submittedRef.current = true;
       if (!editing && draftIdRef.current) discardDraft(nodeKey, draftIdRef.current);
     } catch (err) {
       setError(err.message || "No se pudo guardar, intenta de nuevo.");
@@ -180,7 +197,7 @@ export function ItemFormModal({ formState, currentMonthKey, nextMonthKey, curren
         <div className="field">
           <label>Categoría</label>
           <select className="form-select form-select-sm" value={category} onChange={(e) => handleCategoryChange(e.target.value)}>
-            {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            {categories.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
           </select>
         </div>
 

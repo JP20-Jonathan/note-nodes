@@ -6,6 +6,7 @@ import { monthLabel, shortDateStr } from "../../data/dateUtils.js";
 import { renderInlineMarkdown } from "../miniMarkdown.jsx";
 import { SubPendienteForm } from "./SubPendienteForm.jsx";
 import { SubPendientesWeb } from "./SubPendientesWeb.jsx";
+import { Icon } from "../Icon.jsx";
 
 // Detalle de un pendiente (al tocar su nodo). confirmDone exige un segundo
 // clic antes de marcar hecho (no al desmarcar) — pensado para cuando este
@@ -80,11 +81,13 @@ export function ItemDetailPopover({
     }
     function onUp() {
       dragEndedRef.current = true;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     }
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   function handleBackdropClick() {
@@ -113,8 +116,8 @@ export function ItemDetailPopover({
         style={showWeb && modalPos ? { position: "fixed", left: modalPos.x, top: modalPos.y, margin: 0 } : undefined}
       >
         <div
-          style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, cursor: showWeb ? "grab" : undefined }}
-          onMouseDown={handleHeaderMouseDown}
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, cursor: showWeb ? "grab" : undefined, touchAction: showWeb ? "none" : undefined }}
+          onPointerDown={handleHeaderMouseDown}
         >
           <h3 className="pnd-serif" style={{ margin: 0, fontSize: 16 }}>{item.name}</h3>
           <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -124,9 +127,9 @@ export function ItemDetailPopover({
               aria-label="Añadir subpendiente"
               title="Añadir subpendiente"
             >
-              +
+              <Icon name="plus" size={16} />
             </button>
-            <button className="btn icon-btn" onClick={onClose} aria-label="Cerrar">✕</button>
+            <button className="btn icon-btn" onClick={onClose} aria-label="Cerrar"><Icon name="close" size={16} /></button>
           </div>
         </div>
         <div className="item-meta">
@@ -163,7 +166,7 @@ export function ItemDetailPopover({
                   aria-label={`Marcar hecho subpendiente ${sub.name}`}
                   title="Marcar hecho"
                 >
-                  ✓
+                  <Icon name="check" size={15} strokeWidth={2.2} />
                 </button>
                 <button
                   type="button"
@@ -172,7 +175,7 @@ export function ItemDetailPopover({
                   aria-label={`Eliminar subpendiente ${sub.name}`}
                   title="Eliminar subpendiente"
                 >
-                  🗑
+                  <Icon name="trash" size={15} />
                 </button>
               </li>
             ))}
@@ -185,11 +188,12 @@ export function ItemDetailPopover({
             onClick={handleToggleDoneClick}
             onBlur={() => setArmedConfirm(false)}
           >
-            {item.done ? "Marcar pendiente" : armedConfirm ? "¿Seguro? Sí, marcar hecho" : "✓ Marcar hecho"}
+            {!item.done && !armedConfirm && <Icon name="check" size={15} strokeWidth={2.2} />}
+            {item.done ? "Marcar pendiente" : armedConfirm ? "¿Seguro? Sí, marcar hecho" : "Marcar hecho"}
           </button>
-          {overdue && <button className="btn btn-ghost" onClick={() => onRenew(item.id)}>↻ Renovar</button>}
-          <button className="btn btn-ghost" onClick={() => onEdit(item)}>✎ Editar</button>
-          <button className="btn btn-ghost" onClick={() => onDelete(item.id)}>🗑 Eliminar</button>
+          {overdue && <button className="btn btn-ghost" onClick={() => onRenew(item.id)}><Icon name="refresh" size={15} /> Renovar</button>}
+          <button className="btn btn-ghost" onClick={() => onEdit(item)}><Icon name="edit" size={15} /> Editar</button>
+          <button className="btn btn-ghost" onClick={() => onDelete(item.id)}><Icon name="trash" size={15} /> Eliminar</button>
           {subs.length > 0 && (
             <button
               type="button"

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { renderInlineMarkdown } from "../miniMarkdown.jsx";
 import { useDraggablePosition } from "../../hooks/useDraggablePosition.js";
+import { longPressHandlers } from "../../hooks/longPress.js";
 
 // Nota flotante tipo Post-it, expandida. Interacciones:
 //   - Arrastrar: clic sostenido y mover (igual que los nodos del árbol).
@@ -22,10 +23,14 @@ const CLICK_DELAY = 300;
 // la nota por debajo). Al ser un hijo de body, deja de tener cualquier
 // relación de bubbling con la nota.
 function NoteColorMenu({ x, y, onPick, onDelete, onClose }) {
+  const openedAt = useRef(Date.now());
+  const closeIfSettled = () => { if (Date.now() - openedAt.current > 350) onClose(); };
+  const left = Math.max(18, Math.min(x, window.innerWidth - 270));
+  const top = Math.max(8, Math.min(y, window.innerHeight - 70));
   return createPortal(
     <>
-      <div className="note-menu-backdrop" onMouseDown={onClose} />
-      <div className="note-color-menu" style={{ left: x, top: y }} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="note-menu-backdrop" onPointerDown={closeIfSettled} />
+      <div className="note-color-menu" style={{ left, top }} onPointerDown={(e) => e.stopPropagation()}>
         {NOTE_COLORS.map((c) => (
           <button key={c} className="note-color-swatch" style={{ background: c }} onClick={() => onPick(c)} aria-label={`Color ${c}`} />
         ))}
@@ -41,7 +46,7 @@ function NoteColorMenu({ x, y, onPick, onDelete, onClose }) {
 const MIN_WIDTH = 140;
 const MIN_HEIGHT = 70;
 
-export function FloatingNote({ note, editing, onStartEdit, onCommit, onDelete, onMove, onToggleCollapse, onColorChange, onResize }) {
+export function FloatingNote({ note, editing, onStartEdit, onCommit, onAutosave, onDelete, onMove, onToggleCollapse, onColorChange, onResize }) {
   const [draft, setDraft] = useState(note.text);
   const { pos, setPos, handleMouseDown: startDrag, didMove } = useDraggablePosition(
     { x: note.x, y: note.y },
@@ -55,6 +60,24 @@ export function FloatingNote({ note, editing, onStartEdit, onCommit, onDelete, o
   const [menu, setMenu] = useState(null);
   const clickTimerRef = useRef(null);
   const noteRef = useRef(null);
+  // Mientras se escribe, el texto se va guardando solo cada poco — antes
+  // solo se guardaba al salir de la nota, y cerrar la pestaña (o que el
+  // celular descargara la página) a mitad de escribir lo perdía.
+  const autosaveTimerRef = useRef(null);
+  function scheduleAutosave(text) {
+    if (typeof onAutosave !== "function") return;
+    if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = setTimeout(() => { autosaveTimerRef.current = null; onAutosave(note.id, text); }, 800);
+  }
+  function commit(text) {
+    if (autosaveTimerRef.current) { clearTimeout(autosaveTimerRef.current); autosaveTimerRef.current = null; }
+    onCommit(text);
+  }
+  useEffect(() => () => { if (autosaveTimerRef.current) clearTimeout(autosaveTimerRef.current); }, []);
+  // Mantener el dedo sobre la nota (celular) = clic derecho: menú de color.
+  const longPress = useRef(null);
+  if (!longPress.current) longPress.current = longPressHandlers((info) => { if (!didMoveRef.current()) setMenu({ x: info.clientX, y: info.clientY }); });
+  const didMoveRef = useRef(() => false);
   const bg = note.color || NOTE_COLORS[0];
 
   // Si la posición/tamaño cambian desde afuera (otra pestaña, respaldo
@@ -63,9 +86,11 @@ export function FloatingNote({ note, editing, onStartEdit, onCommit, onDelete, o
   useEffect(() => { setSize({ width: note.width || null, height: note.height || null }); }, [note.width, note.height]);
   useEffect(() => () => { if (clickTimerRef.current) clearTimeout(clickTimerRef.current); }, []);
 
+  didMoveRef.current = didMove;
   function handleMouseDown(e) {
     if (editing || e.button !== 0) return;
     if (e.target.closest(".note-del") || e.target.closest(".note-resize-handle")) return;
+    longPress.current.onPointerDown(e);
     startDrag(e);
   }
 
@@ -88,13 +113,23 @@ export function FloatingNote({ note, editing, onStartEdit, onCommit, onDelete, o
       setSize({ width, height });
     }
     function onUp() {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       if (typeof onResize === "function") onResize(note.id, width, height);
     }
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
+
+  // En una pantalla angosta (celular) una nota guardada desde la Mac puede
+  // caer fuera del borde derecho: se dibuja corrida hacia adentro lo justo
+  // para verse entera. Es solo al pintar — su posición guardada no cambia
+  // a menos que se arrastre.
+  const viewportW = typeof window === "undefined" ? 1280 : window.innerWidth;
+  const noteW = Math.min(size.width || 380, viewportW - 36);
+  const clampedLeft = viewportW < 760 ? Math.max(0, Math.min(pos.x, viewportW - noteW - 30)) : pos.x;
 
   function handleClick() {
     if (didMove() || editing) return;
@@ -122,8 +157,11 @@ export function FloatingNote({ note, editing, onStartEdit, onCommit, onDelete, o
     <div
       ref={noteRef}
       className={`floating-note ${editing ? "editing" : ""}`}
-      style={{ left: pos.x, top: pos.y, background: bg, width: size.width || undefined, height: size.height || undefined }}
-      onMouseDown={handleMouseDown}
+      style={{ left: clampedLeft, top: pos.y, background: bg, width: size.width || undefined, height: size.height || undefined }}
+      onPointerDown={handleMouseDown}
+      onPointerMove={longPress.current.onPointerMove}
+      onPointerUp={longPress.current.onPointerUp}
+      onPointerCancel={longPress.current.onPointerCancel}
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
       onContextMenu={handleContextMenu}
@@ -132,16 +170,16 @@ export function FloatingNote({ note, editing, onStartEdit, onCommit, onDelete, o
         <textarea
           autoFocus
           value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); onCommit(draft); } }}
-          onBlur={() => onCommit(draft)}
+          onChange={(e) => { setDraft(e.target.value); scheduleAutosave(e.target.value); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); commit(draft); } }}
+          onBlur={() => commit(draft)}
           placeholder="Escribe el pendiente…"
         />
       ) : (
         <>
           {renderInlineMarkdown(note.text)}
           <button className="note-del" onClick={(e) => { e.stopPropagation(); onDelete(note.id); }} aria-label="Quitar nota">✕</button>
-          <div className="note-resize-handle" onMouseDown={handleResizeMouseDown} title="Arrastra para cambiar el tamaño" />
+          <div className="note-resize-handle" onPointerDown={handleResizeMouseDown} title="Arrastra para cambiar el tamaño" />
         </>
       )}
 
@@ -168,6 +206,8 @@ export function CollapsedNoteChip({ note, onExpand, onDelete, onColorChange }) {
   const [menu, setMenu] = useState(null);
   const bg = note.color || NOTE_COLORS[0];
   const title = (note.text || "").split("\n")[0].trim() || "(sin texto)";
+  const chipLongPress = useRef(null);
+  if (!chipLongPress.current) chipLongPress.current = longPressHandlers((info) => setMenu({ x: info.clientX, y: info.clientY }));
 
   function handleContextMenu(e) {
     e.preventDefault();
@@ -184,6 +224,7 @@ export function CollapsedNoteChip({ note, onExpand, onDelete, onColorChange }) {
       style={{ background: bg }}
       onDoubleClick={() => onExpand(note.id)}
       onContextMenu={handleContextMenu}
+      {...chipLongPress.current}
       title={note.text}
     >
       <span className="note-chip-title">{title}</span>

@@ -5,7 +5,7 @@
 // (ej. un texto que pasó por el composer y se convirtió a nota) mostraría
 // los asteriscos/guiones literales en vez de negrilla/lista.
 // Un asterisco literal que el usuario escribió o pegó (ej. texto que ya
-// traía markdown de otro lado, como notas de Platzi) se escapa a "\*" al
+// traía markdown de otro lado, como apuntes de un curso) se escapa a "\*" al
 // convertir el DOM a este mini-markdown (ver inlineToMarkdown) — así nunca
 // se confunde con el marcador de negrilla al volver a interpretarse. Acá se
 // revierte ese escape para mostrarlo como el asterisco simple que es.

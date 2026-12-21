@@ -1,0 +1,49 @@
+# El plan gratuito de Supabase pausa un proyecto tras unos 7 días sin
+# actividad. Si usas la app a diario no hace falta, pero unas vacaciones
+# bastan para que se pause. Esto hace una consulta mínima dos veces por
+# semana para que siempre cuente como activo.
+#
+# Para activarlo, en GitHub: Settings -> Secrets and variables -> Actions ->
+# New repository secret, y crea dos:
+#   SUPABASE_URL        (el mismo valor de VITE_SUPABASE_URL)
+#   SUPABASE_ANON_KEY   (el mismo valor de VITE_SUPABASE_ANON_KEY)
+# Sin esos secretos el trabajo termina sin hacer nada (no falla).
+#
+# La consulta va sin sesión, así que las reglas de seguridad (RLS) le
+# devuelven una lista vacía: no lee ni un solo pendiente.
+#
+# Ojo: GitHub apaga los trabajos programados de un repo que lleva 60 días
+# sin commits. Si eso pasa, avisa por correo y se reactiva con un clic en la
+# pestaña Actions.
+name: Mantener despierta la base de datos
+
+on:
+  schedule:
+    - cron: "17 13 * * 1,4" # lunes y jueves, 8:17 a. m. hora de Colombia
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Consulta mínima a Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::notice::Faltan los secretos SUPABASE_URL / SUPABASE_ANON_KEY; no se hizo la consulta."
+            exit 0
+          fi
+          code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 \
+            "$SUPABASE_URL/rest/v1/categorias?select=id&limit=1" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            -H "Authorization: Bearer $SUPABASE_ANON_KEY")
+          echo "Supabase respondió $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::La base no respondió bien ($code). Si el proyecto está en pausa, reactívalo desde el panel de Supabase."
+            exit 1
+          fi

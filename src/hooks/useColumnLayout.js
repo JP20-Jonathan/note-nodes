@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { storage } from "../lib/storage.js";
 
 // Tipo de dataTransfer propio para arrastrar una COLUMNA entera (a
 // diferencia de "text/plain", que ya se usa para arrastrar una tarjeta/
@@ -8,7 +9,7 @@ export const COLUMN_DRAG_TYPE = "application/x-tabcol";
 
 function loadOrder(key, ids) {
   try {
-    const saved = JSON.parse(localStorage.getItem(`pnd-order-${key}`) || "null");
+    const saved = JSON.parse(storage.getItem(`pnd-order-${key}`) || "null");
     if (Array.isArray(saved)) {
       const known = new Set(ids);
       const kept = saved.filter((id) => known.has(id));
@@ -21,7 +22,7 @@ function loadOrder(key, ids) {
 
 function loadExpanded(key) {
   try {
-    const saved = JSON.parse(localStorage.getItem(`pnd-expanded-${key}`) || "[]");
+    const saved = JSON.parse(storage.getItem(`pnd-expanded-${key}`) || "[]");
     return Array.isArray(saved) ? new Set(saved) : new Set();
   } catch (e) {
     return new Set();
@@ -40,28 +41,38 @@ export function useColumnLayout(storageKey, ids) {
 
   const moveColumn = useCallback((draggedId, targetId) => {
     if (draggedId === targetId) return;
-    setOrder((prev) => {
+    setOrder((saved) => {
+      const known = new Set(ids);
+      const kept = saved.filter((id) => known.has(id));
+      const prev = [...kept, ...ids.filter((id) => !kept.includes(id))];
       const fromIdx = prev.indexOf(draggedId);
       const toIdx = prev.indexOf(targetId);
       if (fromIdx === -1 || toIdx === -1) return prev;
       const next = prev.filter((id) => id !== draggedId);
       next.splice(toIdx, 0, draggedId);
-      try { localStorage.setItem(`pnd-order-${storageKey}`, JSON.stringify(next)); } catch (e) { /* sin persistencia esta vez */ }
+      try { storage.setItem(`pnd-order-${storageKey}`, JSON.stringify(next)); } catch (e) { /* sin persistencia esta vez */ }
       return next;
     });
-  }, [storageKey]);
+  }, [storageKey, ids]);
 
   const toggleExpanded = useCallback((id) => {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
-      try { localStorage.setItem(`pnd-expanded-${storageKey}`, JSON.stringify([...next])); } catch (e) { /* sin persistencia esta vez */ }
+      try { storage.setItem(`pnd-expanded-${storageKey}`, JSON.stringify([...next])); } catch (e) { /* sin persistencia esta vez */ }
       return next;
     });
   }, [storageKey]);
 
   const isExpanded = useCallback((id) => expanded.has(id), [expanded]);
 
-  return { order, moveColumn, isExpanded, toggleExpanded };
+  // Las columnas pueden cambiar mientras la vista está abierta (se crea o
+  // se elimina una categoría): el orden guardado se reconcilia con las que
+  // existen ahora — las borradas se quitan, las nuevas van al final.
+  const known = new Set(ids);
+  const kept = order.filter((id) => known.has(id));
+  const visibleOrder = [...kept, ...ids.filter((id) => !kept.includes(id))];
+
+  return { order: visibleOrder, moveColumn, isExpanded, toggleExpanded };
 }

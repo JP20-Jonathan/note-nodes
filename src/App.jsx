@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { supabase } from "./lib/supabaseClient.js";
-import * as db from "./lib/db.js";
+import { supabase, DEMO_MODE, DEMO_EMPTY, CONFIG_MISSING } from "./lib/supabaseClient.js";
+import { db } from "./lib/dataSource.js";
 import { AuthScreen } from "./components/auth/AuthScreen.jsx";
-import { monthKey, addMonthKey, mondayOf, addDaysToDateStr, todayInMedellin, pad2 } from "./data/dateUtils.js";
+import { OnboardingScreen } from "./components/OnboardingScreen.jsx";
+import { monthKey, addMonthKey, mondayOf, addDaysToDateStr, pad2 } from "./data/dateUtils.js";
 import { anchorFor, countActiveForCap, matchQuickNoteTarget } from "./data/businessRules.js";
 import { getTipificado } from "./data/tipificados.js";
-import { DEFAULT_CESDE_AREAS, CATEGORIES } from "./data/categories.js";
-import { loadColorOverrides, saveColorOverrides } from "./data/colorOverrides.js";
+import { UNCATEGORIZED, UNCATEGORIZED_ID, registerCategories, resolveCategories, newCategoryKey } from "./data/categories.js";
+import { loadColorOverrides, saveColorOverrides, categoryColorKey } from "./data/colorOverrides.js";
 import { useArbolViewModel } from "./hooks/useArbolViewModel.js";
 import { useDragGhost } from "./hooks/useDragGhost.js";
 import { ForceGraph } from "./components/tree/ForceGraph.jsx";
@@ -14,29 +15,64 @@ import { IndicatorsPanel } from "./components/tree/IndicatorsPanel.jsx";
 import { ColorLegend } from "./components/tree/ColorLegend.jsx";
 import { ContextMenu } from "./components/ContextMenu.jsx";
 import { ClipboardComposer } from "./components/tree/ClipboardComposer.jsx";
-import { draftNodeKey, listDrafts } from "./data/itemDrafts.js";
+import { draftNodeKey, listDrafts, initDrafts, allDrafts } from "./data/itemDrafts.js";
+import {
+  buildBackup, validateBackup, backupCounts, describeCounts, downloadJson,
+  listAutoBackups, saveAutoBackup, markBackupDownloaded, daysSinceBackupDownload,
+} from "./data/backup.js";
+import { useToday } from "./hooks/useToday.js";
+import { longPressHandlers } from "./hooks/longPress.js";
+import { Starfield } from "./components/Starfield.jsx";
+import { Icon } from "./components/Icon.jsx";
+import { BackupModal } from "./components/modals/BackupModal.jsx";
 import { FloatingNote, CollapsedNoteChip } from "./components/tree/FloatingNote.jsx";
 import { ItemDetailPopover } from "./components/modals/ItemDetailPopover.jsx";
 import { ItemFormModal } from "./components/modals/ItemFormModal.jsx";
 import { CompletedItemsModal } from "./components/modals/CompletedItemsModal.jsx";
 import { ColorControllerModal } from "./components/modals/ColorControllerModal.jsx";
+import { CategoryFormModal } from "./components/modals/CategoryFormModal.jsx";
+import { CategoryDeleteModal } from "./components/modals/CategoryDeleteModal.jsx";
 import { TableroView } from "./components/tablero/TableroView.jsx";
 import { CategoriaBoardView } from "./components/tablero/CategoriaBoardView.jsx";
 
+const DEMO_USER = { id: "demo-user", email: "modo demo — datos de ejemplo" };
+
 export function App() {
   const [session, setSession] = useState(undefined);
+  // true mientras el usuario llegó desde el enlace de "olvidé mi contraseña"
+  // y todavía no eligió la nueva (Supabase ya lo dejó con sesión en ese
+  // momento, pero no tiene sentido mostrarle la app antes de que la cambie).
+  const [recovering, setRecovering] = useState(false);
 
   useEffect(() => {
+    if (!supabase) return undefined;
     supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, sess) => setSession(sess));
+    const { data: sub } = supabase.auth.onAuthStateChange((event, sess) => {
+      if (event === "PASSWORD_RECOVERY") setRecovering(true);
+      setSession(sess);
+    });
     return () => sub.subscription.unsubscribe();
   }, []);
 
-  if (session === undefined) {
-    return <div className="pnd-app"><div style={{ padding: 40, textAlign: "center", color: "var(--text-dim)" }}>Cargando…</div></div>;
+  if (DEMO_MODE) {
+    return <><Starfield /><PendientesApp userId={DEMO_USER.id} userEmail={DEMO_USER.email} /></>;
   }
-  if (!session) return <AuthScreen />;
-  return <PendientesApp key={session.user.id} userId={session.user.id} userEmail={session.user.email} />;
+  if (CONFIG_MISSING) {
+    return (
+      <div className="pnd-app center-screen">
+        <div className="pnd-modal" style={{ position: "static" }}>
+          <h3 style={{ margin: 0, fontSize: 18 }}>Falta configurar Supabase</h3>
+          <p className="pnd-sub">Define VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY (archivo .env en local, o las variables de entorno del sitio en Netlify) y vuelve a compilar.</p>
+        </div>
+      </div>
+    );
+  }
+  if (session === undefined) {
+    return <><Starfield /><div className="pnd-app center-screen"><div className="loading-dot" /><p className="pnd-sub">Cargando…</p></div></>;
+  }
+  if (!session) return <><Starfield /><AuthScreen /></>;
+  if (recovering) return <><Starfield /><AuthScreen recovery onRecoveryDone={() => setRecovering(false)} /></>;
+  return <><Starfield /><PendientesApp key={session.user.id} userId={session.user.id} userEmail={session.user.email} /></>;
 }
 
 function PendientesApp({ userId, userEmail }) {
@@ -53,6 +89,19 @@ function PendientesApp({ userId, userEmail }) {
   // `projects`, agrupado por categoría) para que ItemDetailPopover los
   // busque en O(1) en vez de filtrar un array plano en cada render.
   const [subPendientes, setSubPendientes] = useState({});
+  // Categorías = nodos padre del Árbol (tabla nodos_padre, ver
+  // data/categories.js). categoriesInDb = false si la tabla todavía
+  // no existe en la base: se deducen de los pendientes y no se pueden editar.
+  const [categories, setCategories] = useState([UNCATEGORIZED]);
+  // Cuenta sin nada todavía: antes del Árbol se pregunta qué categorías crear.
+  const [isNewAccount, setIsNewAccount] = useState(false);
+  const [categoriesInDb, setCategoriesInDb] = useState(false);
+  // Se publica en el registro en cada render, ANTES de que se dibujen los
+  // hijos, para que getCategory() en cualquier componente vea la lista al día.
+  registerCategories(categories);
+  // Ventanas de categoría: { mode: "create" } | { mode: "edit", category }
+  const [categoryForm, setCategoryForm] = useState(null);
+  const [categoryToDelete, setCategoryToDelete] = useState(null);
   const [loaded, setLoaded] = useState(false);
   const [saveError, setSaveError] = useState(false);
   const [loadError, setLoadError] = useState(false);
@@ -60,6 +109,10 @@ function PendientesApp({ userId, userEmail }) {
   const [tableroView, setTableroView] = useState("tipificacion");
   const [completeDragOver, setCompleteDragOver] = useState(false);
   const [treeExpanded, setTreeExpanded] = useState(false);
+  // Indicadores y leyenda flotan encima del grafo; en una pantalla de
+  // celular lo tapan casi entero, así que ahí arrancan ocultos y se
+  // muestran con el botón de capas del lienzo.
+  const [panelsVisible, setPanelsVisible] = useState(() => (typeof window === "undefined" ? true : window.innerWidth > 640));
   const [detailItem, setDetailItem] = useState(null);
   // De dónde se abrió el popover de detalle — "grafo" exige un segundo clic
   // para marcar hecho (ver ItemDetailPopover), el Tablero no.
@@ -79,6 +132,11 @@ function PendientesApp({ userId, userEmail }) {
   }, []);
   const [editingNoteId, setEditingNoteId] = useState(null);
   const [showCompletedModal, setShowCompletedModal] = useState(false);
+  const [showBackupModal, setShowBackupModal] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [draftsInDb, setDraftsInDb] = useState(true);
+  const [autoBackups, setAutoBackups] = useState(() => listAutoBackups(userId));
+  const [backupAge, setBackupAge] = useState(() => daysSinceBackupDownload());
   const [showColorController, setShowColorController] = useState(false);
   const [colorOverrides, setColorOverrides] = useState(() => loadColorOverrides());
   const handleColorOverrideChange = useCallback((key, hex) => {
@@ -132,9 +190,11 @@ function PendientesApp({ userId, userEmail }) {
     const ro = new ResizeObserver(recompute);
     ro.observe(canvasEl);
     return () => ro.disconnect();
-  }, [tab, loaded, treeExpanded]);
+  }, [tab, loaded, treeExpanded, isNewAccount]);
 
-  const { year, month, day } = useMemo(() => todayInMedellin(), []);
+  const { year, month, day } = useToday();
+  const todayRef = useRef({ year, month, day });
+  todayRef.current = { year, month, day };
   const currentMonthKey = useMemo(() => monthKey(year, month), [year, month]);
   const nextMonthKey = useMemo(() => addMonthKey(currentMonthKey, 1), [currentMonthKey]);
   const currentWeekStart = useMemo(() => mondayOf(year, month, day), [year, month, day]);
@@ -145,34 +205,8 @@ function PendientesApp({ userId, userEmail }) {
   // los primeros días del mes). Se calcula una sola vez acá y se pasa hacia
   // abajo a todo lo que compare contra "hoy".
   const todayStr = useMemo(() => `${year}-${pad2(month)}-${pad2(day)}`, [year, month, day]);
-  const arbolViewModel = useArbolViewModel(items, projects, currentMonthKey, currentWeekStart, nextWeekStart, colorOverrides, subPendientes);
+  const arbolViewModel = useArbolViewModel(categories, items, projects, currentMonthKey, currentWeekStart, nextWeekStart, colorOverrides, subPendientes);
   const dragGhost = useDragGhost();
-
-  // Fondo de partículas (constelación) — se inicializa una sola vez, fuera
-  // del ciclo de React; tsParticles maneja su propio loop de animación.
-  useEffect(() => {
-    if (!window.tsParticles) return;
-    window.tsParticles.load({
-      id: "tsparticles",
-      options: {
-        fpsLimit: 60,
-        detectRetina: true,
-        background: { color: { value: "transparent" } },
-        particles: {
-          number: { value: 50, density: { enable: true, area: 900 } },
-          color: { value: ["#E8A33D", "#4FA6A0", "#8C6FC9", "#EDEAE1"] },
-          opacity: { value: { min: 0.15, max: 0.45 } },
-          size: { value: { min: 1, max: 2.2 } },
-          move: { enable: true, speed: 0.3, direction: "none", random: true, outModes: { default: "out" } },
-          links: { enable: true, distance: 120, color: "#EDEAE1", opacity: 0.12, width: 1 },
-        },
-        interactivity: {
-          events: { onHover: { enable: true, mode: "grab" }, resize: true },
-          modes: { grab: { distance: 140, links: { opacity: 0.35 } } },
-        },
-      },
-    }).catch(() => { /* si el fondo no carga, la app sigue funcionando igual */ });
-  }, []);
 
   // Escape cierra la vista de pantalla completa del Árbol.
   useEffect(() => {
@@ -182,33 +216,84 @@ function PendientesApp({ userId, userEmail }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [treeExpanded]);
 
+  // Pone en pantalla lo que devolvió la base (carga inicial, después de
+  // restaurar un respaldo, o al refrescar tras volver a la pestaña).
+  const applyData = useCallback((data) => {
+    setItems(data.items);
+    setProjects(data.projects);
+    setNotes(data.notes);
+    setClipboardDraft(data.clipboardDraft);
+    setSubPendientes(data.subPendientes);
+    const resolved = resolveCategories(data);
+    setCategories(resolved.list);
+    setIsNewAccount(resolved.isNew);
+    setCategoriesInDb(!!data.categoriesInDb);
+    setDraftsInDb(!!data.draftsInDb);
+    initDrafts({
+      rows: data.drafts,
+      remoteApi: data.draftsInDb
+        ? { upsert: (nodeKey, draft) => db.upsertDraft(userId, nodeKey, draft), remove: (id) => db.deleteDraft(id) }
+        : null,
+    });
+  }, [userId]);
+
+  // Lee todo de la base y guarda en nodos_padre las categorías que falten
+  // (ver resolveCategories). Una cuenta nueva no guarda nada aquí: eso pasa
+  // cuando la persona elige las suyas en OnboardingScreen.
+  const loadAll = useCallback(async () => {
+    const data = await db.fetchAllData(userId);
+    const { missing } = resolveCategories(data);
+    if (data.categoriesInDb && missing.length > 0) {
+      await db.insertCategories(userId, missing);
+      data.categories = [...data.categories, ...missing];
+    }
+    return data;
+  }, [userId]);
+
+  const [loadAttempt, setLoadAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
+    setLoadError(false);
     (async () => {
       try {
-        const data = await db.fetchAllData(userId);
+        const data = await loadAll();
         if (cancelled) return;
-        // Áreas de CESDE por defecto: se siembran una sola vez, la primera
-        // vez que este usuario no tiene ninguna guardada todavía.
-        if (!data.projects.cesde || data.projects.cesde.length === 0) {
-          const seeded = [];
-          for (const name of DEFAULT_CESDE_AREAS) {
-            seeded.push(await db.insertProject(userId, "cesde", name));
-          }
-          data.projects = { ...data.projects, cesde: seeded };
-        }
-        setItems(data.items);
-        setProjects(data.projects);
-        setNotes(data.notes);
-        setClipboardDraft(data.clipboardDraft);
-        setSubPendientes(data.subPendientes);
+        applyData(data);
         setLoaded(true);
+        // Copia automática del día (ver data/backup.js) — solo tras una
+        // carga correcta, nunca con datos a medias.
+        if (!DEMO_MODE) {
+          const { year: y, month: m, day: d } = todayRef.current;
+          const saved = saveAutoBackup(userId, `${y}-${pad2(m)}-${pad2(d)}`, buildBackup({ ...data, drafts: allDrafts() }));
+          if (saved) setAutoBackups(listAutoBackups(userId));
+        }
       } catch (e) {
+        console.error("Error cargando los datos:", e);
         if (!cancelled) { setLoadError(true); setLoaded(true); }
       }
     })();
     return () => { cancelled = true; };
-  }, [userId]);
+  }, [userId, loadAll, applyData, loadAttempt]);
+
+  // Mac y celular a la vez: al volver a esta pestaña después de un rato sin
+  // verla, se vuelve a leer la base para no trabajar sobre datos viejos.
+  // Solo si no hay nada abierto a medio editar, para no pisarlo.
+  const busyUiRef = useRef(false);
+  useEffect(() => {
+    let hiddenAt = null;
+    async function onVisibility() {
+      if (document.hidden) { hiddenAt = Date.now(); return; }
+      if (hiddenAt == null || Date.now() - hiddenAt < 120000) return;
+      hiddenAt = null;
+      if (busyUiRef.current) return;
+      try {
+        const data = await db.fetchAllData(userId);
+        if (!busyUiRef.current) applyData(data);
+      } catch (e) { /* sin conexión: se queda con lo que ya tenía en pantalla */ }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [userId, applyData]);
 
   const addItem = useCallback(async (data) => {
     const monthActive = items.filter((i) => i.tipificado === data.tipificado && !i.done);
@@ -399,26 +484,37 @@ function PendientesApp({ userId, userEmail }) {
   // que d3 no toca, y ya es el lenguaje que usa el resto de la app (clic
   // derecho en una nota = menú de color).
   const [canvasMenu, setCanvasMenu] = useState(null);
-  const [nodeDraftsMenu, setNodeDraftsMenu] = useState(null);
-  function handleCanvasContextMenu(e) {
+  const [nodeMenu, setNodeMenu] = useState(null);
+  function openCanvasMenuAt(target, clientX, clientY) {
     // Misma exclusión por forma concreta de nodo que ya se necesitaba antes
     // (ver FloatingNote.jsx/ForceGraph.jsx): no abrir este menú si el clic
     // derecho fue sobre un nodo del árbol, una nota (que tiene su propio
     // menú de color) o cualquier control de la UI encima del lienzo.
-    const NODE_SHAPE_TAGS = new Set(["circle", "polygon", "text", "line", "ellipse", "foreignobject", "div"]);
-    const tag = e.target.tagName ? e.target.tagName.toLowerCase() : "";
-    if (NODE_SHAPE_TAGS.has(tag) || e.target.closest(".floating-note, button, input, textarea, select, .indicators-panel, .color-legend")) return;
-    e.preventDefault();
+    const NODE_SHAPE_TAGS = new Set(["circle", "polygon", "path", "text", "line", "ellipse", "foreignobject", "div"]);
+    const tag = target.tagName ? target.tagName.toLowerCase() : "";
+    if (NODE_SHAPE_TAGS.has(tag) || target.closest(".floating-note, button, input, textarea, select, .indicators-panel, .color-legend")) return false;
     // Las notas se posicionan relativas a treeAreaRef (todo el tab, no solo
     // el lienzo) — ver el comentario junto a su render más abajo.
     const rect = treeAreaRef.current.getBoundingClientRect();
-    const rawX = e.clientX - rect.left;
-    const rawY = e.clientY - rect.top;
+    const rawX = clientX - rect.left;
+    const rawY = clientY - rect.top;
     // -190 = mitad del ancho de .floating-note (380px), para que la nota
     // nazca centrada en el punto donde se hizo clic derecho, no con su
     // esquina ahí.
-    setCanvasMenu({ screenX: e.clientX, screenY: e.clientY, noteX: Math.round(Math.max(0, rawX - 190)), noteY: Math.round(Math.max(0, rawY - 29)) });
+    const half = Math.min(190, (rect.width - 20) / 2);
+    setCanvasMenu({ screenX: clientX, screenY: clientY, noteX: Math.round(Math.max(0, rawX - half)), noteY: Math.round(Math.max(0, rawY - 29)) });
+    return true;
   }
+  function handleCanvasContextMenu(e) {
+    if (openCanvasMenuAt(e.target, e.clientX, e.clientY)) e.preventDefault();
+  }
+  // En el celular no hay clic derecho: mantener el dedo sobre el lienzo
+  // vacío abre el mismo menú (ver hooks/longPress.js).
+  const canvasLongPress = useMemo(
+    () => longPressHandlers((info) => openCanvasMenuAt(info.target, info.clientX, info.clientY)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   async function createNoteAt(x, y) {
     try {
       const row = await db.insertNote(userId, { text: "", x, y });
@@ -437,13 +533,13 @@ function PendientesApp({ userId, userEmail }) {
   //   proyecto, tipificado y fecha del formulario se descartan — un
   //   subpendiente hereda todo eso de su padre).
   // - Si menciona una categoría (sola o como "categoria/proyecto", ej.
-  //   "cesde/frontend"), esa categoría/proyecto pisa lo elegido a mano en
+  //   "estudio/frontend"), esa categoría/proyecto pisa lo elegido a mano en
   //   el dropdown del composer.
   // - Si no menciona nada reconocible, se usa tal cual lo del composer
   //   (comportamiento de siempre).
   async function createItemFromComposer({ name, notes, category, tipificado, deadline }) {
     const text = [name, notes].filter(Boolean).join("\n");
-    const match = matchQuickNoteTarget(text, { items, categories: CATEGORIES, projects });
+    const match = matchQuickNoteTarget(text, { items, categories, projects });
     if (match.type === "pendiente") {
       await addSubPendiente(match.itemId, { name, notes });
       return;
@@ -503,6 +599,13 @@ function PendientesApp({ userId, userEmail }) {
       try { await db.updateNoteText(id, trimmed); setSaveError(false); } catch (e) { setSaveError(true); }
     }
   }
+  // Guardado silencioso mientras se sigue escribiendo una nota flotante (ver
+  // FloatingNote) — no cierra la edición ni borra la nota si queda vacía;
+  // eso solo lo decide commitNoteText al terminar.
+  async function autosaveNoteText(id, text) {
+    if (!text.trim()) return;
+    try { await db.updateNoteText(id, text); setSaveError(false); } catch (e) { setSaveError(true); }
+  }
   async function deleteNote(id) {
     setNotes((prev) => prev.filter((n) => n.id !== id));
     try { await db.deleteNote(id); setSaveError(false); } catch (e) { setSaveError(true); }
@@ -534,88 +637,250 @@ function PendientesApp({ userId, userEmail }) {
     try { await db.updateNoteSize(id, width, height); setSaveError(false); } catch (e) { setSaveError(true); }
   }
 
+  // ---- Categorías: crear, editar, eliminar (clic derecho en el Árbol) ----
+  function needCategoriesMigration() {
+    if (categoriesInDb) return false;
+    window.alert("Para crear, editar o eliminar categorías primero hay que actualizar la base: corre supabase/schema.sql en Supabase (SQL Editor). No borra ni cambia tus datos.");
+    return true;
+  }
+  // Primer uso: guarda las categorías elegidas en OnboardingScreen. "Sin
+  // categorizar" va siempre, también si no se eligió ninguna — así la tabla
+  // deja de estar vacía y no se vuelve a preguntar.
+  async function finishOnboarding(chosen) {
+    const list = [UNCATEGORIZED, ...chosen.map((values, i) => {
+      const id = newCategoryKey(values.label);
+      return { id, ...values, projectField: values.projectField ? { ...values.projectField, sourceCategory: id } : null, order: i + 1 };
+    })];
+    await db.insertCategories(userId, list);
+    setCategories(list);
+    setIsNewAccount(false);
+  }
+  // Recibe lo que llenaste en CategoryFormModal. Si la base falla, el error
+  // sube hasta la ventana, que lo muestra sin cerrarse.
+  async function submitCategory(values) {
+    if (categoryForm.mode === "create") {
+      const id = newCategoryKey(values.label);
+      const projectField = values.projectField ? { ...values.projectField, sourceCategory: values.projectField.sourceCategory || id } : null;
+      const order = categories.reduce((m, c) => Math.max(m, c.order || 0), 0) + 1;
+      const row = await db.insertCategory(userId, { id, ...values, projectField, order });
+      setCategories((prev) => [...prev, row]);
+    } else {
+      const { id } = categoryForm.category;
+      const patch = { ...values, projectField: values.projectField ? { ...values.projectField, sourceCategory: values.projectField.sourceCategory || id } : null };
+      await db.updateCategory(id, patch);
+      setCategories((prev) => prev.map((c) => (c.id === id ? { ...c, ...patch } : c)));
+      // Si el color se eligió aquí, manda sobre el que se hubiera puesto
+      // antes en la paleta (que vive solo en este navegador).
+      if (patch.color !== categoryForm.category.color) handleColorOverrideReset(categoryColorKey(id));
+    }
+    setSaveError(false);
+    setCategoryForm(null);
+  }
+  // Cuánto se va a borrar, para mostrarlo ANTES de confirmar.
+  function deletionSummary(cat) {
+    const own = items.filter((i) => i.category === cat.id);
+    const draftCount = Object.entries(allDrafts())
+      .filter(([key]) => key.split(":")[0] === cat.id)
+      .reduce((n, [, list]) => n + list.length, 0);
+    return {
+      counts: {
+        active: own.filter((i) => !i.done).length,
+        done: own.filter((i) => i.done).length,
+        subs: own.reduce((n, i) => n + (subPendientes[i.id] || []).length, 0),
+        projects: (projects[cat.id] || []).length,
+        drafts: draftCount,
+      },
+      borrowers: categories.filter((c) => c.id !== cat.id && c.projectField && c.projectField.sourceCategory === cat.id),
+    };
+  }
+  async function confirmDeleteCategory() {
+    const cat = categoryToDelete;
+    // Respaldo automático justo antes de borrar: si te arrepientes, se
+    // restaura desde Respaldos → "Restaurar desde archivo".
+    downloadJson(`note-nodes-antes-de-eliminar-${cat.id}-${fileStamp()}.json`, currentBackup());
+    markBackupDownloaded();
+    setBackupAge(0);
+    await db.deleteCategory(cat.id); // si falla, CategoryDeleteModal muestra el error y no se borró nada
+    // Se vuelve a leer todo de la base en vez de "adivinar" qué quitar de la
+    // pantalla: así lo que ves es exactamente lo que quedó guardado.
+    try {
+      applyData(await loadAll());
+      setSaveError(false);
+    } catch (e) {
+      window.alert("La categoría se eliminó, pero no se pudo volver a leer la base. Recarga la página.");
+    }
+    setCategoryToDelete(null);
+  }
+
   const createProject = useCallback(async (categoryId, name) => {
     const row = await db.insertProject(userId, categoryId, name);
     setProjects((prev) => ({ ...prev, [categoryId]: [...(prev[categoryId] || []), row] }));
     return row.id;
   }, [userId]);
 
+  // ---- Respaldos (ver data/backup.js y replaceAllData en lib/db.js) ----
+  function currentBackup() {
+    return buildBackup({ items, projects, notes, subPendientes, clipboardDraft, drafts: allDrafts(), categories: categoriesInDb ? categories : [] });
+  }
+  function fileStamp() {
+    const now = new Date();
+    return `${year}-${pad2(month)}-${pad2(day)}-${pad2(now.getHours())}${pad2(now.getMinutes())}`;
+  }
   function handleExport() {
-    const payload = JSON.stringify({ items, projects, notes, subPendientes }, null, 2);
-    const blob = new Blob([payload], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `mis-pendientes-${currentMonthKey}-${day}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadJson(`note-nodes-respaldo-${fileStamp()}.json`, currentBackup());
+    markBackupDownloaded();
+    setBackupAge(0);
   }
   function handleImportClick() { fileInputRef.current && fileInputRef.current.click(); }
+
+  // Único camino para restaurar, venga de un archivo o de una copia
+  // automática: validar → confirmar mostrando qué se reemplaza por qué →
+  // descargar lo actual por si acaso → restaurar (inserta primero, borra
+  // después) → volver a leer la base.
+  async function restoreBackup(parsed) {
+    let data;
+    try {
+      data = validateBackup(parsed);
+    } catch (err) {
+      window.alert(`${err.message}\n\nNo se hizo ningún cambio.`);
+      return;
+    }
+    const incoming = describeCounts(backupCounts(data));
+    const current = describeCounts(backupCounts(currentBackup()));
+    const ok = window.confirm(
+      `Vas a REEMPLAZAR todo lo que tienes ahora:\n  ${current}\n\npor lo que trae el respaldo:\n  ${incoming}\n\nAntes de empezar se descarga una copia de lo actual. ¿Continuar?`,
+    );
+    if (!ok) return;
+    downloadJson(`note-nodes-antes-de-restaurar-${fileStamp()}.json`, currentBackup());
+    setRestoring(true);
+    try {
+      await db.replaceAllData(userId, data);
+    } catch (err) {
+      console.error("Error restaurando el respaldo:", err);
+      setRestoring(false);
+      window.alert(`No se pudo restaurar el respaldo: ${err.message || "revisa tu conexión."}\n\nTus datos siguen como estaban.`);
+      return;
+    }
+    try {
+      applyData(await loadAll());
+      setSaveError(false);
+    } catch (err) {
+      window.alert("El respaldo se restauró, pero no se pudo volver a leer la base. Recarga la página.");
+    }
+    setRestoring(false);
+    setShowBackupModal(false);
+  }
   function handleImportFile(e) {
     const file = e.target.files && e.target.files[0];
+    e.target.value = "";
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = async () => {
-      // Separado en dos try/catch a propósito: un JSON mal formado y un
-      // fallo de red/base de datos son errores muy distintos — antes se
-      // mostraba el mismo mensaje genérico para ambos, lo que hacía parecer
-      // "roto" el botón cuando en realidad, por ejemplo, la base de datos
-      // no tenía corrida la migración de nombres de tabla.
+    reader.onload = () => {
       let parsed;
       try {
         parsed = JSON.parse(reader.result);
       } catch (err) {
-        window.alert("Ese archivo no es un JSON válido — no parece un respaldo de Note Nodes.");
+        window.alert("Ese archivo no es un JSON válido — no parece un respaldo de Note Nodes. No se hizo ningún cambio.");
         return;
       }
-      if (!window.confirm("Esto reemplaza tus pendientes actuales por los del archivo de respaldo. ¿Continuar?")) return;
-      try {
-        await db.replaceAllData(userId, parsed);
-        const fresh = await db.fetchAllData(userId);
-        setItems(fresh.items);
-        setProjects(fresh.projects);
-        setNotes(fresh.notes);
-        setSubPendientes(fresh.subPendientes);
-        setSaveError(false);
-      } catch (err) {
-        console.error("Error restaurando el respaldo:", err);
-        window.alert(`No se pudo restaurar el respaldo: ${err.message || "revisa tu conexión."}`);
-      }
+      restoreBackup(parsed);
     };
     reader.readAsText(file);
-    e.target.value = "";
   }
 
+  // Lo que cuenta como "hay algo abierto a medio editar" para no refrescar
+  // los datos por debajo (ver el efecto de visibilitychange más arriba).
+  busyUiRef.current = !!(formState || detailItem || editingNoteId || restoring || showBackupModal || categoryForm || categoryToDelete || isNewAccount);
+
   if (!loaded) {
-    return <div className="pnd-app"><div style={{ padding: 40, textAlign: "center", color: "var(--text-dim)" }}>Cargando tus pendientes…</div></div>;
+    return <div className="pnd-app center-screen"><div className="loading-dot" /><p className="pnd-sub">Cargando tus pendientes…</p></div>;
   }
+  // Si la carga falló NO se muestra la app vacía: parecería que se perdió
+  // todo, y cualquier cosa que se creara ahí se mezclaría después con los
+  // datos reales. Se ofrece reintentar.
+  if (loadError) {
+    return (
+      <div className="pnd-app center-screen">
+        <div className="pnd-modal" style={{ position: "static" }}>
+          <h3 style={{ margin: 0, fontSize: 18 }}>No se pudieron cargar tus pendientes</h3>
+          <p className="pnd-sub">Tus datos siguen guardados — no se pudo llegar a la base. Revisa tu conexión (o, si llevas días sin entrar, que el proyecto de Supabase no esté en pausa) y vuelve a intentar.</p>
+          <div className="modal-actions">
+            <button className="btn btn-ghost" onClick={() => supabase && supabase.auth.signOut()}>Cerrar sesión</button>
+            <button className="btn btn-primary" onClick={() => { setLoaded(false); setLoadAttempt((n) => n + 1); }}>Reintentar</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isNewAccount) {
+    return (
+      <OnboardingScreen
+        onSubmit={finishOnboarding}
+        onSignOut={DEMO_MODE ? null : () => supabase.auth.signOut()}
+      />
+    );
+  }
+
+  const backupDue = !DEMO_MODE && (backupAge == null || backupAge >= 7);
 
   return (
     <div className="pnd-app">
-      <header className="pnd-header">
-        <h1>Note Nodes</h1>
-        <p className="pnd-sub">
-          {saveError ? "No se pudo guardar el último cambio — revisa tu conexión."
-            : loadError ? "No se pudieron cargar tus pendientes — revisa tu conexión."
-            : "Un árbol para todo lo que tienes por hacer"}
-        </p>
-        <p className="pnd-sub" style={{ marginTop: 6 }}>
-          {userEmail} · <button className="btn-ghost" style={{ display: "inline-flex", padding: "3px 9px" }} onClick={() => supabase.auth.signOut()}>Cerrar sesión</button>
-        </p>
+      <header className="pnd-topbar">
+        <div className="pnd-brand">
+          <span className="pnd-logo" aria-hidden="true" />
+          <h1>Note Nodes</h1>
+        </div>
+
+        <nav className="pnd-tabs" aria-label="Vistas">
+          <button className={`pnd-tab ${tab === "tree" ? "active" : ""}`} onClick={() => setTab("tree")}><Icon name="graph" size={16} /> Árbol</button>
+          <button className={`pnd-tab ${tab === "tablero" ? "active" : ""}`} onClick={() => setTab("tablero")}><Icon name="board" size={16} /> Tablero</button>
+        </nav>
+
+        <div className="pnd-actions">
+          <button
+            className="btn btn-primary" title="Nuevo pendiente"
+            onClick={() => setFormState({ mode: "create", defaultCategory: UNCATEGORIZED_ID, defaultProject: null })}
+          >
+            <Icon name="plus" size={16} strokeWidth={2.2} /> <span className="hide-sm">Nuevo</span>
+          </button>
+          <button className="icon-btn" title="Completados" aria-label="Completados" onClick={() => setShowCompletedModal(true)}><Icon name="checkCircle" /></button>
+          <button className="icon-btn" title="Colores" aria-label="Colores" onClick={() => setShowColorController(true)}><Icon name="palette" /></button>
+          <button
+            className={`icon-btn ${backupDue ? "has-dot" : ""}`} aria-label="Respaldos"
+            title={backupDue ? "Respaldos — hace más de una semana que no descargas uno" : "Respaldos"}
+            onClick={() => setShowBackupModal(true)}
+          >
+            <Icon name="shield" />
+          </button>
+          {!DEMO_MODE && (
+            <button className="icon-btn" title={`Cerrar sesión (${userEmail})`} aria-label="Cerrar sesión" onClick={() => supabase.auth.signOut()}><Icon name="logout" /></button>
+          )}
+        </div>
+        <input type="file" accept="application/json,.json" ref={fileInputRef} style={{ display: "none" }} onChange={handleImportFile} />
       </header>
 
-      <nav className="pnd-tabs">
-        <button className={`pnd-tab ${tab === "tree" ? "active" : ""}`} onClick={() => setTab("tree")}>🌳 Árbol</button>
-        <button className={`pnd-tab ${tab === "tablero" ? "active" : ""}`} onClick={() => setTab("tablero")}>🗂️ Tablero</button>
-      </nav>
+      {DEMO_MODE && (
+        <div className="status-banner demo-banner">
+          <span>Modo demo: prueba lo que quieras. Los datos son de ejemplo, viven solo en esta pestaña y se borran al recargar.</span>
+          <span className="demo-banner-links">
+            {DEMO_EMPTY ? <a href="/demo">Ver con datos de ejemplo</a> : <a href="/demo/nuevo">Empezar desde cero</a>}
+            <a href="/">Salir</a>
+          </span>
+        </div>
+      )}
+      {saveError && <div className="status-banner status-error">No se pudo guardar el último cambio — revisa tu conexión. Lo que ves en pantalla puede no estar guardado.</div>}
 
-      <div className="backup-bar">
-        <button className="btn btn-ghost" onClick={handleExport}>⬇ Descargar respaldo</button>
-        <button className="btn btn-ghost" onClick={handleImportClick}>⬆ Restaurar respaldo</button>
-        <input type="file" accept="application/json" ref={fileInputRef} style={{ display: "none" }} onChange={handleImportFile} />
-        <button className="btn btn-ghost" onClick={() => setShowCompletedModal(true)}>📜 Completados</button>
-        <button className="btn btn-ghost" onClick={() => setShowColorController(true)}>🎨 Colores</button>
-      </div>
+      {showBackupModal && (
+        <BackupModal
+          counts={backupCounts(currentBackup())} autoBackups={autoBackups} daysSinceDownload={backupAge}
+          draftsInDb={draftsInDb} busy={restoring}
+          onDownload={handleExport} onPickFile={handleImportClick}
+          onDownloadAuto={(b) => downloadJson(`note-nodes-copia-automatica-${b.day}.json`, b.backup)}
+          onRestoreAuto={(b) => restoreBackup(b.backup)}
+          onClose={() => setShowBackupModal(false)}
+        />
+      )}
 
       {showCompletedModal && (
         <CompletedItemsModal items={items} projects={projects} onRevert={toggleDone} onClose={() => setShowCompletedModal(false)} />
@@ -623,7 +888,7 @@ function PendientesApp({ userId, userEmail }) {
 
       {showColorController && (
         <ColorControllerModal
-          categories={CATEGORIES}
+          categories={categories}
           projects={projects}
           overrides={colorOverrides}
           onChange={handleColorOverrideChange}
@@ -635,14 +900,23 @@ function PendientesApp({ userId, userEmail }) {
       <main className="pnd-main">
         {tab === "tree" && (
           <div className={`tree-tab-area ${treeExpanded ? "tree-expanded" : ""}`} ref={treeAreaRef}>
-            <div className="cosmos-stage tree-canvas" ref={canvasRef} onContextMenu={handleCanvasContextMenu}>
+            <div className="cosmos-stage tree-canvas" ref={canvasRef} onContextMenu={handleCanvasContextMenu} {...canvasLongPress}>
               <button
                 type="button"
                 className="icon-btn tree-expand-btn"
                 title={treeExpanded ? "Salir de pantalla completa" : "Ver en pantalla completa"}
                 onClick={() => setTreeExpanded((v) => !v)}
               >
-                {treeExpanded ? "✕" : "⛶"}
+                <Icon name={treeExpanded ? "collapse" : "expand"} size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn tree-panels-btn"
+                title={panelsVisible ? "Ocultar indicadores y leyenda" : "Mostrar indicadores y leyenda"}
+                aria-pressed={panelsVisible}
+                onClick={() => setPanelsVisible((v) => !v)}
+              >
+                <Icon name="layers" size={16} />
               </button>
               <ForceGraph
                 nodes={arbolViewModel.nodes} links={arbolViewModel.links} byId={arbolViewModel.byId}
@@ -663,9 +937,25 @@ function PendientesApp({ userId, userEmail }) {
                   }
                 }}
                 onNodeContextMenu={(node, x, y) => {
-                  const drafts = listDrafts(draftNodeKey(node.categoryId, node.projectId));
-                  if (drafts.length === 0) return;
-                  setNodeDraftsMenu({ screenX: x, screenY: y, categoryId: node.categoryId, projectId: node.projectId, drafts });
+                  // Clic derecho (o dedo sostenido) sobre un nodo: sus
+                  // borradores sin terminar y, si es una categoría,
+                  // editarla o eliminarla.
+                  const menuItems = listDrafts(draftNodeKey(node.categoryId, node.projectId))
+                    .slice()
+                    .sort((a, b) => b.updatedAt - a.updatedAt)
+                    .map((draft) => ({
+                      label: `📝 ${draft.name || "(sin título)"}`,
+                      onClick: () => setFormState({ mode: "create", defaultCategory: node.categoryId, defaultProject: node.projectId, resumeDraft: draft }),
+                    }));
+                  const cat = node.type === "category" ? categories.find((c) => c.id === node.categoryId) : null;
+                  if (cat) {
+                    menuItems.push({ label: "✏️ Editar categoría", onClick: () => { if (!needCategoriesMigration()) setCategoryForm({ mode: "edit", category: cat }); } });
+                    if (cat.id !== UNCATEGORIZED_ID) {
+                      menuItems.push({ label: "🗑 Eliminar categoría", onClick: () => { if (!needCategoriesMigration()) setCategoryToDelete(cat); } });
+                    }
+                  }
+                  if (menuItems.length === 0) return;
+                  setNodeMenu({ screenX: x, screenY: y, items: menuItems });
                 }}
               />
             </div>
@@ -676,19 +966,19 @@ function PendientesApp({ userId, userEmail }) {
                 por toda esta área — incluso fuera del grafo, sobre el fondo
                 sin usar — sin quedar recortadas por el overflow:hidden del
                 lienzo. */}
-            <IndicatorsPanel
+            {panelsVisible && <IndicatorsPanel
               items={items} projects={projects} notes={notes}
               tipificadoFilter={tipificadoFilter} onToggleFilter={toggleTipificadoFilter}
               defaultPos={indicatorsDefaultPos} canvasBounds={canvasBounds} hideWhenOutside={treeExpanded}
-            />
-            <ColorLegend
+            />}
+            {panelsVisible && <ColorLegend
               items={items} currentMonthKey={currentMonthKey} currentWeekStart={currentWeekStart}
               defaultPos={legendDefaultPos} canvasBounds={canvasBounds} hideWhenOutside={treeExpanded}
               tipificadoFilter={tipificadoFilter} onToggleFilter={toggleTipificadoFilter}
-            />
+            />}
             {notes.filter((n) => !n.collapsed).map((note) => (
               <FloatingNote key={note.id} note={note} editing={editingNoteId === note.id}
-                onStartEdit={startEditNote} onCommit={(text) => commitNoteText(note.id, text)} onDelete={deleteNote}
+                onStartEdit={startEditNote} onCommit={(text) => commitNoteText(note.id, text)} onAutosave={autosaveNoteText} onDelete={deleteNote}
                 onMove={moveNote} onToggleCollapse={toggleNoteCollapsed} onColorChange={changeNoteColor} onResize={changeNoteSize} />
             ))}
 
@@ -722,7 +1012,7 @@ function PendientesApp({ userId, userEmail }) {
                 }}
                 title="Arrastra un pendiente aquí para marcarlo como completado"
               >
-                ✓ Completar
+                <Icon name="check" size={15} strokeWidth={2.2} /> Completar
               </div>
             )}
             <nav className="pnd-tabs" style={{ marginTop: 0, marginBottom: 20 }}>
@@ -738,7 +1028,8 @@ function PendientesApp({ userId, userEmail }) {
               />
             ) : (
               <CategoriaBoardView
-                items={items} projects={projects} todayStr={todayStr} onSchedule={reassignItem}
+                categories={categories} items={items} projects={projects} todayStr={todayStr} onSchedule={reassignItem}
+                currentMonthKey={currentMonthKey} currentWeekStart={currentWeekStart}
                 onCreate={(categoryId) => setFormState({ mode: "create", defaultCategory: categoryId, defaultProject: null })}
                 onOpenDetail={openDetailFromTablero} dragGhost={dragGhost}
               />
@@ -766,7 +1057,7 @@ function PendientesApp({ userId, userEmail }) {
 
       {formState && (
         <ItemFormModal
-          formState={formState}
+          formState={formState} categories={categories}
           currentMonthKey={currentMonthKey} nextMonthKey={nextMonthKey}
           currentWeekStart={currentWeekStart} nextWeekStart={nextWeekStart}
           items={items} projects={projects} onEnsureProject={createProject}
@@ -786,26 +1077,37 @@ function PendientesApp({ userId, userEmail }) {
       {canvasMenu && (
         <ContextMenu
           x={canvasMenu.screenX} y={canvasMenu.screenY}
-          items={[{ label: "+ Nueva nota aquí", onClick: () => createNoteAt(canvasMenu.noteX, canvasMenu.noteY) }]}
+          items={[
+            { label: "+ Nueva nota aquí", onClick: () => createNoteAt(canvasMenu.noteX, canvasMenu.noteY) },
+            { label: "+ Nueva categoría", onClick: () => { if (!needCategoriesMigration()) setCategoryForm({ mode: "create" }); } },
+          ]}
           onClose={() => setCanvasMenu(null)}
         />
       )}
 
-      {nodeDraftsMenu && (
-        <ContextMenu
-          x={nodeDraftsMenu.screenX} y={nodeDraftsMenu.screenY}
-          items={nodeDraftsMenu.drafts
-            .slice()
-            .sort((a, b) => b.updatedAt - a.updatedAt)
-            .map((draft) => ({
-              label: `📝 ${draft.name || "(sin título)"}`,
-              onClick: () => setFormState({ mode: "create", defaultCategory: nodeDraftsMenu.categoryId, defaultProject: nodeDraftsMenu.projectId, resumeDraft: draft }),
-            }))}
-          onClose={() => setNodeDraftsMenu(null)}
+      {nodeMenu && (
+        <ContextMenu x={nodeMenu.screenX} y={nodeMenu.screenY} items={nodeMenu.items} onClose={() => setNodeMenu(null)} />
+      )}
+
+      {categoryForm && (
+        <CategoryFormModal
+          category={categoryForm.mode === "edit" ? categoryForm.category : null}
+          categories={categories}
+          onSubmit={submitCategory}
+          onCancel={() => setCategoryForm(null)}
         />
       )}
 
-      <ClipboardComposer draft={clipboardDraft} onSaveDraft={saveClipboardDraft} onConvert={createItemFromComposer} />
+      {categoryToDelete && (
+        <CategoryDeleteModal
+          category={categoryToDelete}
+          {...deletionSummary(categoryToDelete)}
+          onConfirm={confirmDeleteCategory}
+          onCancel={() => setCategoryToDelete(null)}
+        />
+      )}
+
+      <ClipboardComposer categories={categories} draft={clipboardDraft} onSaveDraft={saveClipboardDraft} onConvert={createItemFromComposer} />
     </div>
   );
 }

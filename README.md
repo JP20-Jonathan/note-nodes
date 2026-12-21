@@ -1,57 +1,101 @@
-🌌 Mis Pendientes
+# Note Nodes
 
-Un gestor de tareas personal con una vista de árbol/galaxia navegable (nodos con física de D3), pensado para organizar pendientes de distintas áreas de mi vida (estudio, trabajo, proyectos propios) sin que se mezclen entre sí.
+Gestor de tareas personal que muestra los pendientes como un árbol de nodos navegable, con física de D3. Cada área de tu vida es un nodo; de ella cuelgan sus proyectos, y de ellos sus pendientes.
 
-No es un proyecto de práctica ni un clon de tutorial: lo uso yo mismo todos los días para organizar mis pendientes reales.
+![Vista de árbol](docs/img/arbol.png)
 
-¿Por qué lo construí?
+## Demo en vivo
 
-Porque ya usaba dos planners (uno de universidad, otro de proyectos personales), así que no necesitaba "otro planner" necesitaba donde apuntar y categorizar todos mis pendientes, añadiendo la posibilidad de verlos todos a la vez, Permitiendome tomar decisiones claras y definir lo urgente que es cada uno. De ahí salió el sistema de "temporalidad" que antes se llamaba "tipificados" en vez de simplemente asignar mes/semana.
+Enlace pendiente de publicar. La demo no pide cuenta: usa datos de ejemplo que viven solo en la pestaña y nunca llegan a la base de datos.
 
-Stack
-Frontend: React 18 + Vite
-Visualización: D3.js (simulación de fuerzas) para el grafo de nodos del Árbol
-Backend: Supabase — PostgreSQL, Auth y Row Level Security
-Características principales
-Autenticación real con Supabase Auth (correo/contraseña) — cada usuario solo ve sus propios datos.
-Árbol navegable tipo galaxia: categorías, proyectos y pendientes representados como nodos con física de D3 (arrastre, zoom, paneo).
-10 tipificados (esta semana, este mes, urgentes, obligatorios, etc.) en vez de un simple calendario, cada uno con su propia regla de tope y de si pide fecha límite.
-Vencimiento y promoción automática: un pendiente de "próximo mes" pasa solo a "este mes" cuando llega la fecha; uno de "este mes" que no se completa se marca atrasado — todo calculado en tiempo real, anclado a la hora de Medellín.
-Topes configurables por categoría o por proyecto (ej. máximo 5 pendientes en "esta semana" por proyecto), para no sobrecargar ninguna área.
-Vista Tablero (por tipificado y por categoría) como alternativa a la vista de árbol.
-Notas flotantes tipo post-it que se convierten en pendientes reales al arrastrarlas sobre una categoría.
-Seguridad de los datos
+- `/demo`: con datos de ejemplo.
+- `/demo/nuevo`: desde cero, para ver el primer uso.
 
-La base de datos tiene Row Level Security activado en las tres tablas (projects, items, notes). Cada política compara auth.uid() contra el user_id de la fila, así que el control de acceso vive en la base de datos, no en el código — aunque el repo sea público, nadie más puede leer ni modificar los pendientes de otro usuario.
+## Por qué lo construí
 
-Cómo correrlo en local
-bash
-# 1. Clonar e instalar dependencias
-git clone <url-del-repo>
-cd mis-pendientes
+Ya usaba dos planners, uno para la universidad y otro para proyectos personales. No necesitaba otro: necesitaba un solo lugar donde anotar y clasificar todo, verlo junto y decidir qué es urgente. No es un ejercicio de tutorial: lo uso todos los días con mis pendientes reales.
+
+## Qué hace
+
+- **Árbol navegable:** categorías, proyectos, pendientes y subpendientes como nodos que se arrastran, se acercan y se filtran.
+- **Categorías propias:** la primera vez pregunta qué quieres organizar. Después se crean, editan o eliminan con clic derecho (o dedo sostenido en el celular).
+- **Tablero:** los mismos pendientes en columnas, por temporalidad o por categoría, con arrastrar y soltar.
+- **Temporalidad en vez de calendario:** "esta semana", "en curso", "este mes", "urgentes"... con topes por categoría o proyecto para no sobrecargarse, y aviso de lo atrasado.
+- **Notas rápidas y notas flotantes:** si el texto menciona una categoría, un proyecto o un pendiente, la nota rápida se guarda ahí.
+- **Respaldos:** descarga y restauración en JSON, con validación previa y copia automática diaria en el navegador.
+
+![Tablero por temporalidad](docs/img/tablero.png)
+
+## Tecnología
+
+| Parte | Con qué |
+| --- | --- |
+| Interfaz | React 18, Vite, CSS propio |
+| Grafo | D3 (force, drag, zoom) sobre SVG |
+| Datos y sesión | Supabase: PostgreSQL, Auth y Row Level Security |
+| Publicación | Netlify, con cabeceras de seguridad en `netlify.toml` |
+
+## Arquitectura
+
+Aplicación de una sola página (SPA) sin servidor propio: el navegador habla directo con Supabase, que pone la base, la sesión y los permisos.
+
+```mermaid
+flowchart TD
+  UI["Componentes React<br/>Árbol, Tablero, ventanas"] <--> App["App.jsx<br/>estado y acciones"]
+  App --> Reglas["data/<br/>reglas de negocio"]
+  App --> VM["useArbolViewModel<br/>datos a nodos y enlaces"]
+  VM --> Grafo["ForceGraph<br/>D3 calcula, React dibuja"]
+  App --> Fuente{"dataSource"}
+  Fuente -->|con sesión| DB["db.js"] --> SB[("Supabase<br/>PostgreSQL + RLS")]
+  Fuente -->|/demo| Demo["dbDemo.js<br/>datos en memoria"]
+```
+
+- **Los componentes no conocen la base.** Todo pasa por `dataSource`, que elige entre dos módulos con las mismas funciones: el real y el de la demo.
+- **Las reglas de negocio son funciones puras,** separadas de la interfaz.
+- **D3 calcula y React dibuja.** D3 lleva la física, el zoom y el arrastre; React pinta el SVG con esas posiciones.
+
+## Decisiones técnicas
+
+- **El control de acceso vive en la base, no en el código.** Todas las tablas tienen Row Level Security y comparan `auth.uid()` con el dueño de la fila. La clave que usa el navegador es pública por diseño: sin sesión no abre ninguna fila.
+- **La demo no puede tocar datos reales.** En `/demo` el cliente de Supabase ni siquiera se crea, y las preferencias van a memoria en vez de `localStorage`.
+- **Restaurar no puede dejar la base a medias.** Primero inserta lo nuevo y solo al final retira lo anterior; si algo falla, se deshace.
+- **Eliminar una categoría es una sola transacción** en PostgreSQL: se borra todo lo que cuelga de ella, o nada.
+- **Nada de terceros en el navegador:** sin CDN, fuentes externas ni analítica. Una Content-Security-Policy estricta lo hace cumplir.
+
+## Correrlo en local
+
+Para verlo sin configurar nada:
+
+```bash
+git clone https://github.com/JP20-Jonathan/note-nodes.git
+cd note-nodes
 npm install
+npm run demo
+```
 
-# 2. Crear un proyecto en supabase.com y correr el esquema
-# (Supabase Dashboard -> SQL Editor -> pegar y ejecutar supabase/schema.sql)
+Para usarlo con tu propia base:
 
-# 3. Configurar variables de entorno
-cp .env.example .env
-# completar VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY con los datos de tu proyecto
+1. Crea un proyecto en [supabase.com](https://supabase.com) y ejecuta `supabase/schema.sql` en el SQL Editor.
+2. Copia `.env.example` como `.env` y pon la URL y la clave pública de tu proyecto.
+3. Agrega `VITE_ALLOW_SIGNUP=true` al `.env` para poder crear tu cuenta.
+4. Ejecuta `npm run dev`, regístrate y elige tus categorías.
 
-# 4. Levantar el servidor de desarrollo
-npm run dev
-Estructura del proyecto
+Cuando tengas tu cuenta, cierra el registro en Supabase (Authentication → Sign In / Providers) si nadie más la va a usar.
+
+Pruebas: `npm test`.
+
+## Estructura
+
+```
 src/
-├── components/
-│   ├── auth/        # Pantalla de login/registro
-│   ├── modals/       # Crear/editar pendiente, detalle, borrar datos de prueba
-│   ├── tablero/       # Vista Tablero (por tipificado y por categoría)
-│   └── tree/          # Grafo de nodos (Árbol) y notas flotantes
-├── data/               # Reglas de negocio: categorías, tipificados, fechas, topes
-├── hooks/              # Lógica del árbol como view model
-└── lib/                # Cliente de Supabase y capa de acceso a datos
-supabase/
-└── schema.sql          # Tablas, políticas de RLS e índices
-Estado del proyecto
+├── components/   Árbol, Tablero, ventanas, acceso y primer uso
+├── data/         Reglas de negocio, categorías, fechas y respaldos
+├── hooks/        Lógica del árbol y del arrastre
+└── lib/          Supabase, datos de la demo y almacenamiento local
+supabase/         Esquema de la base: tablas, permisos y funciones
+tests/            Pruebas de las reglas de categorías
+```
 
-En uso activo — lo sigo ajustando a medida que cambia cómo organizo mis propios pendientes.
+## Publicarlo
+
+Conecta el repo en Netlify y define `VITE_SUPABASE_URL` y `VITE_SUPABASE_ANON_KEY` como variables de entorno. `netlify.toml` ya trae el comando de compilación, la redirección de rutas y las cabeceras de seguridad.

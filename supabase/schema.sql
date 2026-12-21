@@ -1,57 +1,42 @@
--- Esquema de "Mis Pendientes" para Supabase.
--- Pega y ejecuta esto una vez en tu proyecto: Supabase Dashboard -> SQL Editor -> New query.
--- Si ya lo corriste antes, es seguro volver a pegar el archivo completo — cada
--- pieza usa "if not exists" (o un guard equivalente) y no borra filas.
+-- Esquema completo de Note Nodes para Supabase (PostgreSQL).
+--
+-- Cómo usarlo: en un proyecto nuevo de Supabase, SQL Editor -> New query ->
+-- pegar este archivo -> Run. Se puede volver a correr: solo crea lo que falte
+-- y no borra ni modifica datos.
+--
+-- Cómo se relacionan las tablas:
+--
+--   auth.users
+--     ├── nodos_padre      categorías: los nodos principales del árbol
+--     ├── categorias       proyectos o áreas dentro de una categoría
+--     ├── pendientes       las tareas; pueden ir dentro de un proyecto
+--     │     └── subpendientes
+--     ├── notes            notas flotantes y la nota rápida
+--     └── borradores       formularios de "nuevo pendiente" sin terminar
+--
+-- Ojo con los nombres: "categorias" guarda los PROYECTOS y "nodos_padre" las
+-- categorías. Se conserva así por compatibilidad con los datos existentes.
 
--- Migración 2026-09-23b: nombres técnicos más claros — "items" pasa a
--- llamarse "actividades" y "projects" pasa a llamarse "categorias" (para que
--- combinen con como se llaman en la app). RENAME TABLE conserva todas las
--- filas, columnas, llaves foráneas y RLS tal cual, no borra nada. Va PRIMERO
--- en el archivo a propósito: así, si tu base todavía tiene las tablas viejas,
--- quedan renombradas antes de que los "create table if not exists" de abajo
--- intenten crearlas de nuevo (si este bloque fuera después, esos "create"
--- crearían una "categorias"/"actividades" vacía y el rename ya no podría
--- completarse). En una base nueva (sin "items" ni "projects") este bloque
--- simplemente no encuentra nada que renombrar.
-do $$
-begin
-  if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'items') then
-    alter table public.items rename to actividades;
-  end if;
-  if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'projects') then
-    alter table public.projects rename to categorias;
-  end if;
-end $$;
+-- ---------- Tablas ----------
 
--- Migración 2026-10-11: "actividades" pasa a llamarse "pendientes" — coincide
--- con como ya se le dice en toda la UI (el sol del Árbol dice "Pendientes",
--- el tab dice "Pendientes"; "actividad" solo sobrevivía en el nombre técnico
--- de la tabla). Mismo mecanismo que la migración de arriba — RENAME conserva
--- filas/columnas/llaves — y de paso se renombran el índice y las políticas
--- de RLS para que coincidan con el nombre nuevo. Va antes de los "create
--- table if not exists" por la misma razón que el bloque anterior.
-do $$
-begin
-  if exists (select 1 from information_schema.tables where table_schema = 'public' and table_name = 'actividades') then
-    alter table public.actividades rename to pendientes;
-  end if;
-  if exists (select 1 from pg_indexes where schemaname = 'public' and indexname = 'actividades_user_id_idx') then
-    alter index public.actividades_user_id_idx rename to pendientes_user_id_idx;
-  end if;
-  if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'actividades_select_own') then
-    alter policy "actividades_select_own" on public.pendientes rename to "pendientes_select_own";
-  end if;
-  if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'actividades_insert_own') then
-    alter policy "actividades_insert_own" on public.pendientes rename to "pendientes_insert_own";
-  end if;
-  if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'actividades_update_own') then
-    alter policy "actividades_update_own" on public.pendientes rename to "pendientes_update_own";
-  end if;
-  if exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'actividades_delete_own') then
-    alter policy "actividades_delete_own" on public.pendientes rename to "pendientes_delete_own";
-  end if;
-end $$;
+-- Categorías. "clave" es el texto que guardan pendientes.category y
+-- categorias.category; no cambia al renombrar la categoría.
+create table if not exists public.nodos_padre (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  clave text not null,
+  nombre text not null,
+  color text not null default '#6C7A89',
+  emoji text not null default '📌',
+  -- null = no agrupa en proyectos. Si agrupa:
+  -- {"label": "Proyecto", "required": false, "sourceCategory": "<clave>"}
+  campo_proyecto jsonb,
+  orden integer not null default 0,
+  created_at timestamptz not null default now(),
+  unique (user_id, clave)
+);
 
+-- Proyectos o áreas.
 create table if not exists public.categorias (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -61,6 +46,9 @@ create table if not exists public.categorias (
   created_at timestamptz not null default now()
 );
 
+-- Tareas. "tipificado" es su temporalidad (esta_semana, este_mes, urgentes...)
+-- y anchor_month / anchor_week, el mes o la semana a la que quedó anclada: con
+-- eso se calcula si está atrasada.
 create table if not exists public.pendientes (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -73,155 +61,128 @@ create table if not exists public.pendientes (
   deadline date,
   sort_order integer not null default 0,
   done boolean not null default false,
+  done_at timestamptz,
   seed boolean not null default false,
   notes text,
   created_at timestamptz not null default now()
 );
 
-create table if not exists public.notes (
-  id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references auth.users(id) on delete cascade,
-  text text not null,
-  x integer not null default 0,
-  y integer not null default 0,
-  color text,
-  collapsed boolean not null default false,
-  seed boolean not null default false,
-  created_at timestamptz not null default now()
-);
-
-create index if not exists pendientes_user_id_idx on public.pendientes(user_id);
-create index if not exists categorias_user_id_idx on public.categorias(user_id);
-create index if not exists notes_user_id_idx on public.notes(user_id);
-
-alter table public.categorias enable row level security;
-alter table public.pendientes enable row level security;
-alter table public.notes enable row level security;
-
-do $$
-begin
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'categorias' and policyname = 'categorias_select_own') then
-    create policy "categorias_select_own" on public.categorias for select using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'categorias' and policyname = 'categorias_insert_own') then
-    create policy "categorias_insert_own" on public.categorias for insert with check (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'categorias' and policyname = 'categorias_update_own') then
-    create policy "categorias_update_own" on public.categorias for update using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'categorias' and policyname = 'categorias_delete_own') then
-    create policy "categorias_delete_own" on public.categorias for delete using (auth.uid() = user_id);
-  end if;
-
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'pendientes_select_own') then
-    create policy "pendientes_select_own" on public.pendientes for select using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'pendientes_insert_own') then
-    create policy "pendientes_insert_own" on public.pendientes for insert with check (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'pendientes_update_own') then
-    create policy "pendientes_update_own" on public.pendientes for update using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'pendientes' and policyname = 'pendientes_delete_own') then
-    create policy "pendientes_delete_own" on public.pendientes for delete using (auth.uid() = user_id);
-  end if;
-
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'notes' and policyname = 'notes_select_own') then
-    create policy "notes_select_own" on public.notes for select using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'notes' and policyname = 'notes_insert_own') then
-    create policy "notes_insert_own" on public.notes for insert with check (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'notes' and policyname = 'notes_update_own') then
-    create policy "notes_update_own" on public.notes for update using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'notes' and policyname = 'notes_delete_own') then
-    create policy "notes_delete_own" on public.notes for delete using (auth.uid() = user_id);
-  end if;
-end $$;
-
--- Migración 2026-09-20: campo de nota amplia por pendiente (una hoja libre
--- para escribir lo que sea sobre esa actividad en particular).
-alter table public.pendientes add column if not exists notes text;
-
--- Migración 2026-09-23a: notas adhesivas ahora se pueden arrastrar (x/y ya
--- existían), colapsar tipo acordeón (para no estorbar en pantalla completa)
--- y cambiar de color con clic derecho.
-alter table public.notes add column if not exists color text;
-alter table public.notes add column if not exists collapsed boolean not null default false;
-
--- Migración 2026-10-10: el tipificado "siguientes_actividades" pasa a
--- llamarse "en_curso" (es donde ahora se arrastran las actividades que se
--- están trabajando activamente, modo focus). tipificado es texto libre sin
--- check constraint, así que esto es solo un dato a corregir, no un cambio
--- de esquema — correr una sola vez, es seguro volver a correrlo (después de
--- la primera vez no actualiza ninguna fila porque ya no queda ninguna con
--- el valor viejo).
-update public.pendientes set tipificado = 'en_curso' where tipificado = 'siguientes_actividades';
-
--- Migración 2026-10-10b: vista de "Completados" — necesita saber CUÁNDO se
--- marcó hecho cada pendiente (antes solo se sabía que `done = true`, sin
--- fecha). Columna aditiva, no toca filas existentes (quedan con done_at
--- null hasta la próxima vez que se marquen/desmarquen).
-alter table public.pendientes add column if not exists done_at timestamptz;
-
--- Migración 2026-10-11b: subpendientes — un pendiente puede desglosarse en
--- tareas más chicas, cada una con su propio nombre y nota (la descripción
--- del subpendiente); todo lo demás (categoría, proyecto, tipificado, fecha
--- límite...) lo hereda del pendiente padre, así que no se repite acá.
--- "on delete cascade" en pendiente_id: borrar el pendiente padre borra sus
--- subpendientes, nunca quedan huérfanos.
+-- Pasos de una tarea. Heredan de ella categoría, proyecto y fechas, y se
+-- borran con ella.
 create table if not exists public.subpendientes (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   pendiente_id uuid not null references public.pendientes(id) on delete cascade,
   name text not null,
   notes text,
+  done boolean not null default false,
+  done_at timestamptz,
   created_at timestamptz not null default now()
 );
 
+-- Notas flotantes. is_draft = true marca el texto de la nota rápida, que no se
+-- dibuja en el lienzo. width/height en null = tamaño automático.
+create table if not exists public.notes (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  text text not null,
+  x integer not null default 0,
+  y integer not null default 0,
+  width integer,
+  height integer,
+  color text,
+  collapsed boolean not null default false,
+  is_draft boolean not null default false,
+  seed boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+-- Formularios a medio llenar. "data" guarda los campos tal como estaban y
+-- "node_key" a qué nodo del árbol pertenecen ("categoria:proyecto").
+create table if not exists public.borradores (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  node_key text not null,
+  data jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+-- ---------- Índices ----------
+
+create index if not exists nodos_padre_user_id_idx on public.nodos_padre(user_id);
+create index if not exists categorias_user_id_idx on public.categorias(user_id);
+create index if not exists pendientes_user_id_idx on public.pendientes(user_id);
 create index if not exists subpendientes_user_id_idx on public.subpendientes(user_id);
 create index if not exists subpendientes_pendiente_id_idx on public.subpendientes(pendiente_id);
+create index if not exists notes_user_id_idx on public.notes(user_id);
+create index if not exists borradores_user_id_idx on public.borradores(user_id);
 
-alter table public.subpendientes enable row level security;
+-- ---------- Seguridad: Row Level Security ----------
+-- Cada persona solo puede leer, crear, modificar y borrar sus propias filas.
+-- La regla la aplica PostgreSQL en cada consulta, no el código del navegador.
 
 do $$
+declare
+  t text;
+  regla_insert text;
 begin
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'subpendientes' and policyname = 'subpendientes_select_own') then
-    create policy "subpendientes_select_own" on public.subpendientes for select using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'subpendientes' and policyname = 'subpendientes_insert_own') then
-    create policy "subpendientes_insert_own" on public.subpendientes for insert with check (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'subpendientes' and policyname = 'subpendientes_update_own') then
-    create policy "subpendientes_update_own" on public.subpendientes for update using (auth.uid() = user_id);
-  end if;
-  if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = 'subpendientes' and policyname = 'subpendientes_delete_own') then
-    create policy "subpendientes_delete_own" on public.subpendientes for delete using (auth.uid() = user_id);
-  end if;
+  foreach t in array array['nodos_padre', 'categorias', 'pendientes', 'subpendientes', 'notes', 'borradores'] loop
+    execute format('alter table public.%I enable row level security', t);
+
+    regla_insert := 'auth.uid() = user_id';
+    -- Un subpendiente, además, solo puede colgar de un pendiente propio.
+    if t = 'subpendientes' then
+      regla_insert := regla_insert || ' and exists (select 1 from public.pendientes p where p.id = pendiente_id and p.user_id = auth.uid())';
+    end if;
+
+    if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = t and policyname = t || '_select_own') then
+      execute format('create policy %I on public.%I for select using (auth.uid() = user_id)', t || '_select_own', t);
+    end if;
+    if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = t and policyname = t || '_insert_own') then
+      execute format('create policy %I on public.%I for insert with check (%s)', t || '_insert_own', t, regla_insert);
+    end if;
+    if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = t and policyname = t || '_update_own') then
+      execute format('create policy %I on public.%I for update using (auth.uid() = user_id) with check (auth.uid() = user_id)', t || '_update_own', t);
+    end if;
+    if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = t and policyname = t || '_delete_own') then
+      execute format('create policy %I on public.%I for delete using (auth.uid() = user_id)', t || '_delete_own', t);
+    end if;
+  end loop;
 end $$;
 
--- Migración 2026-10-11c: tamaño propio por nota flotante — se puede
--- redimensionar arrastrando su esquina inferior-derecha (ver
--- FloatingNote.jsx). Null en cualquiera de las dos = sigue usando el
--- tamaño por defecto (ancho fijo, alto que crece solo con el texto), igual
--- que antes de esta migración — no afecta ninguna nota existente.
-alter table public.notes add column if not exists width integer;
-alter table public.notes add column if not exists height integer;
+-- ---------- Función: eliminar una categoría ----------
+-- Borra la categoría y todo lo que cuelga de ella en UNA transacción: o se
+-- borra todo, o nada. "security invoker" = corre con los permisos de quien la
+-- llama, así que Row Level Security sigue aplicando.
+create or replace function public.eliminar_nodo_padre(p_clave text)
+returns void
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Hace falta iniciar sesión.';
+  end if;
+  if p_clave = 'sin_categorizar' then
+    raise exception 'La categoría "Sin categorizar" no se puede eliminar: es donde caen los pendientes sin clasificar.';
+  end if;
 
--- Migración 2026-10-18: la "Nota rápida" (composer flotante, portapapeles)
--- ahora guarda su borrador en esta misma tabla en vez de solo en
--- localStorage, para que no se pierda al limpiar el navegador ni al
--- cambiar de dispositivo. Se marca con is_draft = true (como mucho una fila
--- así por usuario) y la UI la filtra aparte: nunca se dibuja como nota
--- flotante en el lienzo ni cuenta en el indicador de "notas". Columna
--- aditiva con default false — no afecta ninguna nota existente.
-alter table public.notes add column if not exists is_draft boolean not null default false;
+  -- Sus pendientes (los subpendientes se van con ellos: on delete cascade).
+  delete from public.pendientes where user_id = auth.uid() and category = p_clave;
+  -- Sus proyectos/áreas. Si otra categoría los usaba prestados, esos pendientes no se borran: quedan
+  -- directos en su categoría (project_id -> null por "on delete set null").
+  delete from public.categorias where user_id = auth.uid() and category = p_clave;
+  -- Borradores de "nuevo pendiente" guardados en ella ("clave:proyecto").
+  delete from public.borradores where user_id = auth.uid() and split_part(node_key, ':', 1) = p_clave;
+  -- Quien tomaba prestados sus proyectos pasa a usar los suyos propios.
+  update public.nodos_padre
+    set campo_proyecto = jsonb_set(campo_proyecto, '{sourceCategory}', to_jsonb(clave))
+    where user_id = auth.uid() and campo_proyecto->>'sourceCategory' = p_clave;
+  -- Y la categoría misma.
+  delete from public.nodos_padre where user_id = auth.uid() and clave = p_clave;
+end $$;
 
--- Migración 2026-10-24: un subpendiente ahora se puede marcar como "hecho"
--- (igual que un pendiente, mismo par done/done_at) — el contador del
--- popover pasa de mostrar solo el total a mostrar hechos/total. Columnas
--- aditivas con default false/null — no afectan ningún subpendiente
--- existente (quedan pendientes hasta que se marquen).
-alter table public.subpendientes add column if not exists done boolean not null default false;
-alter table public.subpendientes add column if not exists done_at timestamptz;
+revoke execute on function public.eliminar_nodo_padre(text) from public, anon;
+grant execute on function public.eliminar_nodo_padre(text) to authenticated;

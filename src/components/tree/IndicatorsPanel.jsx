@@ -1,11 +1,12 @@
 import { useEffect, useRef } from "react";
 import { getTipificado } from "../../data/tipificados.js";
 import { useDraggablePosition } from "../../hooks/useDraggablePosition.js";
+import { storage } from "../../lib/storage.js";
 
 const POS_KEY = "nn-indicators-pos";
 function loadPos() {
   try {
-    const saved = JSON.parse(localStorage.getItem(POS_KEY) || "null");
+    const saved = JSON.parse(storage.getItem(POS_KEY) || "null");
     if (saved && typeof saved.x === "number" && typeof saved.y === "number") return saved;
   } catch (e) { /* localStorage no disponible o dato corrupto */ }
   return null;
@@ -26,7 +27,7 @@ export function IndicatorsPanel({ items, projects, notes, tipificadoFilter, onTo
   const userMovedRef = useRef(loadPos() !== null);
   const { pos, setPos, handleMouseDown } = useDraggablePosition(
     loadPos() || defaultPos || { x: 10, y: 10 },
-    (x, y) => { userMovedRef.current = true; try { localStorage.setItem(POS_KEY, JSON.stringify({ x, y })); } catch (e) { /* sin persistencia esta vez */ } },
+    (x, y) => { userMovedRef.current = true; try { storage.setItem(POS_KEY, JSON.stringify({ x, y })); } catch (e) { /* sin persistencia esta vez */ } },
   );
   // Si el usuario nunca lo arrastró, sigue el lienzo cuando cambia de tamaño
   // (resize, pantalla completa) — en cuanto lo arrastra una vez, deja de
@@ -48,7 +49,7 @@ export function IndicatorsPanel({ items, projects, notes, tipificadoFilter, onTo
   const totalProjects = Object.values(projects).reduce((sum, list) => sum + list.length, 0);
 
   return (
-    <div className="indicators-panel draggable-float" style={{ left: pos.x, top: pos.y }} onMouseDown={handleMouseDown}>
+    <div className="indicators-panel draggable-float" style={{ left: pos.x, top: pos.y }} onPointerDown={handleMouseDown}>
       <div className="indicators-totals">
         <span><strong>{items.length}</strong> pendientes</span>
         <span><strong>{totalProjects}</strong> proyectos</span>

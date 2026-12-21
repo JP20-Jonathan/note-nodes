@@ -1,11 +1,9 @@
 import { useState } from "react";
-import { CATEGORIES, getCategory } from "../../data/categories.js";
+import { getCategory } from "../../data/categories.js";
 import { getTipificado, TIPIFICADO_ICON } from "../../data/tipificados.js";
-import { deadlineChipClass, deadlineVerb, projectNameFor } from "../../data/businessRules.js";
+import { deadlineChipClass, deadlineVerb, projectNameFor, temporalidadNivel, TEMPORALIDAD_COLOR } from "../../data/businessRules.js";
 import { shortDateStr } from "../../data/dateUtils.js";
 import { COLUMN_DRAG_TYPE, useColumnLayout } from "../../hooks/useColumnLayout.js";
-
-const CATEGORY_IDS = CATEGORIES.map((c) => c.id);
 
 // Tinte muy sutil para los 3 tipificados de "ya agendado esta semana o la
 // próxima" — no desaparecen de su categoría, solo se ven más transparentes
@@ -28,8 +26,13 @@ function sortForCategoria(items) {
   });
 }
 
-function ItemRow({ item, projects, todayStr, onOpenDetail, dragGhost }) {
+function ItemRow({ item, projects, todayStr, currentMonthKey, currentWeekStart, onOpenDetail, dragGhost }) {
   const tip = getTipificado(item.tipificado);
+  // Mismo punto de color de temporalidad que la vista Temporalidad y el
+  // Árbol (ver temporalidadNivel). Aquí aporta más que allá: el Backlog
+  // agrupa por categoría, así que es lo que te dice qué tan urgente es.
+  const nivel = temporalidadNivel(item, currentMonthKey, currentWeekStart);
+  const dotColor = TEMPORALIDAD_COLOR[nivel];
   const tint = WEEK_TINT[item.tipificado];
   const proj = projectNameFor(projects, item);
   return (
@@ -42,6 +45,7 @@ function ItemRow({ item, projects, todayStr, onOpenDetail, dragGhost }) {
       onDragEnd={() => dragGhost.end()}
       style={{ ...(tint ? { background: tint, opacity: 0.65 } : null), cursor: "pointer" }}
     >
+      <span className={`sema-dot ${nivel === "atrasado" ? "node-pulse-red node-grow" : ""}`} style={{ background: dotColor, color: dotColor }} title={nivel === "atrasado" ? "Atrasado" : undefined} />
       <div className="tab-row-body">
         <div className="tab-row-name">{item.name}</div>
         <div className="tab-row-meta">
@@ -100,7 +104,7 @@ function ScheduleDropBox({ className, label, tipificado, items, onSchedule, drag
 // pendiente directo en esa categoría (abre el mismo formulario de siempre,
 // con la categoría ya preseleccionada). expanded/onToggleExpand vienen de
 // useColumnLayout para que se recuerden por navegador.
-function CategoriaColumn({ cat, items, projects, todayStr, onCreate, expanded, onToggleExpand, onMoveColumn, onOpenDetail, dragGhost }) {
+function CategoriaColumn({ cat, items, projects, todayStr, currentMonthKey, currentWeekStart, onCreate, expanded, onToggleExpand, onMoveColumn, onOpenDetail, dragGhost }) {
   const [colDragOver, setColDragOver] = useState(false);
   return (
     <div className={`tab-col ${expanded ? "expanded-col" : ""}`} style={{ borderColor: cat.color }}>
@@ -135,7 +139,7 @@ function CategoriaColumn({ cat, items, projects, todayStr, onCreate, expanded, o
         {items.length === 0 ? (
           <div className="empty-state" style={{ margin: 8 }}>Vacío por ahora.</div>
         ) : (
-          items.map((item) => <ItemRow key={item.id} item={item} projects={projects} todayStr={todayStr} onOpenDetail={onOpenDetail} dragGhost={dragGhost} />)
+          items.map((item) => <ItemRow key={item.id} item={item} projects={projects} todayStr={todayStr} currentMonthKey={currentMonthKey} currentWeekStart={currentWeekStart} onOpenDetail={onOpenDetail} dragGhost={dragGhost} />)
         )}
       </div>
     </div>
@@ -147,10 +151,10 @@ function CategoriaColumn({ cat, items, projects, todayStr, onCreate, expanded, o
 // semana" para agendarlo. No desaparece de su categoría: se queda ahí,
 // transparente y al final de la lista, así siempre tienes panorama
 // completo de cada categoría en el mismo lugar.
-export function CategoriaBoardView({ items, projects, todayStr, onSchedule, onCreate, onOpenDetail, dragGhost }) {
+export function CategoriaBoardView({ categories, items, projects, todayStr, currentMonthKey, currentWeekStart, onSchedule, onCreate, onOpenDetail, dragGhost }) {
   const estaSemana = items.filter((i) => !i.done && i.tipificado === "esta_semana");
   const proximaSemana = items.filter((i) => !i.done && i.tipificado === "proxima_semana");
-  const layout = useColumnLayout("categoria", CATEGORY_IDS);
+  const layout = useColumnLayout("categoria", categories.map((c) => c.id));
 
   return (
     <div>
@@ -163,7 +167,7 @@ export function CategoriaBoardView({ items, projects, todayStr, onSchedule, onCr
           const cat = getCategory(catId);
           return (
             <CategoriaColumn
-              key={cat.id} cat={cat} projects={projects} todayStr={todayStr} onCreate={onCreate}
+              key={cat.id} cat={cat} projects={projects} todayStr={todayStr} currentMonthKey={currentMonthKey} currentWeekStart={currentWeekStart} onCreate={onCreate}
               items={sortForCategoria(items.filter((i) => !i.done && i.category === cat.id))}
               expanded={layout.isExpanded(cat.id)} onMoveColumn={layout.moveColumn} onToggleExpand={() => layout.toggleExpanded(cat.id)}
               onOpenDetail={onOpenDetail} dragGhost={dragGhost}
