@@ -10,8 +10,8 @@
 // negocio. Las funciones de negocio (isOverdue) solo se LEEN
 // aquí, nunca se modifican.
 import { useMemo } from "react";
-import { CATEGORIES, lightenHex } from "../data/categories.js";
-import { isOverdue, isDueInWeek, projectSourceCategory } from "../data/businessRules.js";
+import { lightenHex } from "../data/categories.js";
+import { isOverdue, temporalidadNivel, projectSourceCategory } from "../data/businessRules.js";
 import { categoryColorKey, projectColorKey } from "../data/colorOverrides.js";
 
 // Cuánto se aclara el color de la categoría en cada capa hacia adentro —
@@ -21,7 +21,7 @@ import { categoryColorKey, projectColorKey } from "../data/colorOverrides.js";
 // a su categoría ni a su proyecto, sin importar cuántas capas haya).
 const LIGHTEN_STEP = 0.35;
 
-function buildItemNode(id, item, color, parentId, currentMonthKey, currentWeekStart, nextWeekStart) {
+function buildItemNode(id, item, color, parentId, currentMonthKey, currentWeekStart) {
   return {
     id,
     type: "item",
@@ -37,8 +37,8 @@ function buildItemNode(id, item, color, parentId, currentMonthKey, currentWeekSt
       tipificado: item.tipificado,
       deadline: item.deadline,
       overdue: isOverdue(item, currentMonthKey, currentWeekStart),
-      dueThisWeek: isDueInWeek(item.deadline, currentWeekStart),
-      dueNextWeek: isDueInWeek(item.deadline, nextWeekStart),
+      // Color de temporalidad (ver temporalidadNivel en businessRules.js).
+      nivel: temporalidadNivel(item, currentMonthKey, currentWeekStart),
     },
   };
 }
@@ -50,9 +50,13 @@ function buildItemNode(id, item, color, parentId, currentMonthKey, currentWeekSt
 // subnodo para que ForceGraph/App.jsx puedan abrir el mismo
 // ItemDetailPopover del padre al tocar uno — un subpendiente no tiene
 // detalle propio, solo nombre y nota (ver SubPendienteForm.jsx).
-function buildSubPendienteNodes(item, itemNodeId, itemColor, subPendientesByItemId) {
-  const subs = subPendientesByItemId[item.id];
-  if (!subs || subs.length === 0) return { nodes: [], links: [] };
+function buildSubPendienteNodes(item, itemNodeId, itemColor, subPendientesByItemId, nivel) {
+  // Un subpendiente hecho desaparece del grafo igual que en el popover (ver
+  // ItemDetailPopover: visibleSubs) — mismo criterio que activeItems de
+  // abajo para los pendientes mismos, solo que acá no hay una vista
+  // "Completados" a la que mandarlo, simplemente deja de dibujarse.
+  const subs = (subPendientesByItemId[item.id] || []).filter((sub) => !sub.done);
+  if (subs.length === 0) return { nodes: [], links: [] };
   const color = lightenHex(itemColor, LIGHTEN_STEP);
   const nodes = subs.map((sub) => ({
     id: `subpendiente:${sub.id}`,
@@ -66,7 +70,9 @@ function buildSubPendienteNodes(item, itemNodeId, itemColor, subPendientesByItem
     color,
     emoji: "▫",
     radius: 5,
-    meta: { notes: sub.notes },
+    // nivel = el de su pendiente padre: un subpendiente hereda su color de
+    // temporalidad (no tiene tipificado propio).
+    meta: { notes: sub.notes, nivel },
   }));
   const links = nodes.map((n) => ({ source: itemNodeId, target: n.id }));
   return { nodes, links };
@@ -75,10 +81,11 @@ function buildSubPendienteNodes(item, itemNodeId, itemColor, subPendientesByItem
 // Agrega el nodo de un item, su link al padre, y sus subpendientes (si
 // tiene) — centralizado para no repetir las 3 líneas en los dos lugares
 // que recorren items (proyectos y directos de categoría, más abajo).
-function pushItemAndSubs(nodes, links, item, itemNodeId, itemColor, parentNodeId, subPendientesByItemId, currentMonthKey, currentWeekStart, nextWeekStart) {
-  nodes.push(buildItemNode(itemNodeId, item, itemColor, parentNodeId, currentMonthKey, currentWeekStart, nextWeekStart));
+function pushItemAndSubs(nodes, links, item, itemNodeId, itemColor, parentNodeId, subPendientesByItemId, currentMonthKey, currentWeekStart) {
+  const itemNode = buildItemNode(itemNodeId, item, itemColor, parentNodeId, currentMonthKey, currentWeekStart);
+  nodes.push(itemNode);
   links.push({ source: parentNodeId, target: itemNodeId });
-  const subs = buildSubPendienteNodes(item, itemNodeId, itemColor, subPendientesByItemId);
+  const subs = buildSubPendienteNodes(item, itemNodeId, itemColor, subPendientesByItemId, itemNode.meta.nivel);
   nodes.push(...subs.nodes);
   links.push(...subs.links);
 }
@@ -92,7 +99,10 @@ function pushItemAndSubs(nodes, links, item, itemNodeId, itemColor, parentNodeId
    - byId: mismo contenido que nodes, indexado por id, para
      lookups rápidos (ej. abrir el detalle de un item por id)
      sin recorrer el array. */
-export function useArbolViewModel(items, projects, currentMonthKey, currentWeekStart, nextWeekStart, colorOverrides, subPendientes) {
+// categories: la lista actual de nodos padre (de la base, ver categories.js).
+// Va como parámetro, y en las dependencias del useMemo, para que crear,
+// renombrar o eliminar una categoría redibuje el Árbol.
+export function useArbolViewModel(categories, items, projects, currentMonthKey, currentWeekStart, nextWeekStart, colorOverrides, subPendientes) {
   return useMemo(() => {
     const overrides = colorOverrides || {};
     const subPendientesByItemId = subPendientes || {};
@@ -116,10 +126,10 @@ export function useArbolViewModel(items, projects, currentMonthKey, currentWeekS
       meta: { activeCount: activeItems.length, weekCount },
     });
 
-    CATEGORIES.forEach((cat) => {
+    categories.forEach((cat) => {
       const catNodeId = `category:${cat.id}`;
       // Diseño toma prestada la lista de proyectos de "Proyectos Propios"
-      // (ver PROJECT_FIELD_BY_CATEGORY): el pool de dónde salen las opciones
+      // (ver projectField en categories.js): el pool de dónde salen las opciones
       // no siempre es la categoría misma. Para que el árbol cuelgue cada
       // pendiente de SU categoría real (no de la categoría dueña del
       // proyecto), filtramos cada proyecto por item.category además de
@@ -127,14 +137,18 @@ export function useArbolViewModel(items, projects, currentMonthKey, currentWeekS
       // verdad tiene pendientes de esta categoría — si no, no aparece.
       const sourceCategory = projectSourceCategory(cat.id);
       const isNativeOwner = sourceCategory === cat.id;
-      const projectPool = projects[sourceCategory] || [];
-      const directItems = activeItems.filter((i) => i.category === cat.id && !i.projectId);
+      // Si la categoría ya no agrupa en proyectos (se desmarcó al editarla),
+      // sus pendientes se dibujan directo colgando de ella, aunque guarden
+      // el proyecto que tenían.
+      const groups = !!cat.projectField;
+      const projectPool = groups ? projects[sourceCategory] || [] : [];
+      const directItems = activeItems.filter((i) => i.category === cat.id && (!groups || !i.projectId));
       const visibleProjects = projectPool
         .map((project) => ({ project, projItems: activeItems.filter((i) => i.projectId === project.id && i.category === cat.id) }))
         .filter(({ projItems }) => isNativeOwner || projItems.length > 0);
 
       // Color base de la categoría: el elegido a mano por el usuario (ver
-      // ColorControllerModal) si existe, si no el automático de CATEGORIES.
+      // ColorControllerModal) si existe, si no el de la categoría misma.
       const catColor = overrides[categoryColorKey(cat.id)] || cat.color;
 
       nodes.push({
@@ -183,13 +197,13 @@ export function useArbolViewModel(items, projects, currentMonthKey, currentWeekS
           // Un escalón más claro que el color YA resuelto del proyecto (no
           // el de la categoría): si el usuario le puso un color propio al
           // proyecto, sus items se notan de ese color, no del de la categoría.
-          pushItemAndSubs(nodes, links, item, itemNodeId, lightenHex(projColor, LIGHTEN_STEP), projNodeId, subPendientesByItemId, currentMonthKey, currentWeekStart, nextWeekStart);
+          pushItemAndSubs(nodes, links, item, itemNodeId, lightenHex(projColor, LIGHTEN_STEP), projNodeId, subPendientesByItemId, currentMonthKey, currentWeekStart);
         });
       });
 
       directItems.forEach((item) => {
         const itemNodeId = `item:${item.id}`;
-        pushItemAndSubs(nodes, links, item, itemNodeId, lightenHex(catColor, LIGHTEN_STEP), catNodeId, subPendientesByItemId, currentMonthKey, currentWeekStart, nextWeekStart);
+        pushItemAndSubs(nodes, links, item, itemNodeId, lightenHex(catColor, LIGHTEN_STEP), catNodeId, subPendientesByItemId, currentMonthKey, currentWeekStart);
       });
     });
 
@@ -197,5 +211,5 @@ export function useArbolViewModel(items, projects, currentMonthKey, currentWeekS
     nodes.forEach((n) => { byId[n.id] = n; });
 
     return { nodes, links, byId };
-  }, [items, projects, currentMonthKey, currentWeekStart, nextWeekStart, colorOverrides, subPendientes]);
+  }, [categories, items, projects, currentMonthKey, currentWeekStart, nextWeekStart, colorOverrides, subPendientes]);
 }

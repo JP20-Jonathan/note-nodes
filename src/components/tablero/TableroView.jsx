@@ -54,7 +54,7 @@ export function TableroView({ items, projects, currentMonthKey, currentWeekStart
                   onDragEnd={() => dragGhost.end()}
                   style={{ cursor: "pointer" }}
                 >
-                  <span className="sema-dot node-pulse-red" style={{ background: "var(--sema-red)", color: "var(--sema-red)" }} />
+                  <span className="sema-dot node-pulse-red node-grow" style={{ background: "var(--sema-red)", color: "var(--sema-red)" }} />
                   <div className="alert-item-body">
                     <div>{item.name}</div>
                     <div className="alert-item-tag">
@@ -76,7 +76,7 @@ export function TableroView({ items, projects, currentMonthKey, currentWeekStart
       <div className="tablero-grid cols-3">
         {semana.order.map((tipId) => (
           <TableroColumn
-            key={tipId} tip={getTipificado(tipId)} list={bucket(tipId)} onDropItem={onDropItem} todayStr={todayStr} projects={projects} onOpenDetail={onOpenDetail} dragGhost={dragGhost}
+            key={tipId} tip={getTipificado(tipId)} list={bucket(tipId)} onDropItem={onDropItem} todayStr={todayStr} currentMonthKey={currentMonthKey} currentWeekStart={currentWeekStart} projects={projects} onOpenDetail={onOpenDetail} dragGhost={dragGhost}
             expanded={semana.isExpanded(tipId)} onMoveColumn={semana.moveColumn} onToggleExpand={() => semana.toggleExpanded(tipId)}
           />
         ))}
@@ -86,7 +86,7 @@ export function TableroView({ items, projects, currentMonthKey, currentWeekStart
       <div className="tablero-grid cols-2">
         {mes.order.map((tipId) => (
           <TableroColumn
-            key={tipId} tip={getTipificado(tipId)} list={bucket(tipId)} onDropItem={onDropItem} todayStr={todayStr} projects={projects} onOpenDetail={onOpenDetail} dragGhost={dragGhost}
+            key={tipId} tip={getTipificado(tipId)} list={bucket(tipId)} onDropItem={onDropItem} todayStr={todayStr} currentMonthKey={currentMonthKey} currentWeekStart={currentWeekStart} projects={projects} onOpenDetail={onOpenDetail} dragGhost={dragGhost}
             expanded={mes.isExpanded(tipId)} onMoveColumn={mes.moveColumn} onToggleExpand={() => mes.toggleExpanded(tipId)}
           />
         ))}
@@ -96,7 +96,7 @@ export function TableroView({ items, projects, currentMonthKey, currentWeekStart
       <div className="tablero-grid cols-wrap">
         {sinFecha.order.map((tipId) => (
           <TableroColumn
-            key={tipId} tip={getTipificado(tipId)} list={bucket(tipId)} onDropItem={onDropItem} todayStr={todayStr} projects={projects} onOpenDetail={onOpenDetail} dragGhost={dragGhost}
+            key={tipId} tip={getTipificado(tipId)} list={bucket(tipId)} onDropItem={onDropItem} todayStr={todayStr} currentMonthKey={currentMonthKey} currentWeekStart={currentWeekStart} projects={projects} onOpenDetail={onOpenDetail} dragGhost={dragGhost}
             expanded={sinFecha.isExpanded(tipId)} onMoveColumn={sinFecha.moveColumn} onToggleExpand={() => sinFecha.toggleExpanded(tipId)}
           />
         ))}

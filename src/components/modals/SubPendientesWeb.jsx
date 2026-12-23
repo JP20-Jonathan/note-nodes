@@ -106,16 +106,18 @@ export function SubPendientesWeb({ subPendientes, pendienteRect, onClose, onEdit
     // cerrar toda la red (ver el onClick de .subweb-overlay).
     dragEndedRef.current = dragRef.current.moved;
     dragRef.current.id = null;
-    window.removeEventListener("mousemove", handleMouseMove);
-    window.removeEventListener("mouseup", handleMouseUp);
+    window.removeEventListener("pointermove", handleMouseMove);
+    window.removeEventListener("pointerup", handleMouseUp);
+    window.removeEventListener("pointercancel", handleMouseUp);
   }
   function handleCardMouseDown(id, e) {
     if (e.button !== 0 || editingId === id) return;
     e.stopPropagation();
     const pos = livePositions[id];
     dragRef.current = { id, moved: false, startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
-    window.addEventListener("mousemove", handleMouseMove);
-    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("pointermove", handleMouseMove);
+    window.addEventListener("pointerup", handleMouseUp);
+    window.addEventListener("pointercancel", handleMouseUp);
   }
 
   const pendienteCenter = {
@@ -156,7 +158,7 @@ export function SubPendientesWeb({ subPendientes, pendienteRect, onClose, onEdit
             key={sub.id}
             className="subweb-card"
             style={{ left: pos.x, top: pos.y, width: isEditing ? EDIT_CARD_WIDTH : CARD_WIDTH }}
-            onMouseDown={(e) => handleCardMouseDown(sub.id, e)}
+            onPointerDown={(e) => handleCardMouseDown(sub.id, e)}
             onClick={(e) => e.stopPropagation()}
             onDoubleClick={() => setEditingId(sub.id)}
           >

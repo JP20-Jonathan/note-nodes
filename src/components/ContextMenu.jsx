@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { createPortal } from "react-dom";
 
 // Menú de clic derecho genérico — mismo patrón que NoteColorMenu
@@ -9,10 +10,18 @@ import { createPortal } from "react-dom";
 // nodo → borradores guardados) en vez de duplicar el patrón cada vez.
 // items: [{ label, onClick }]
 export function ContextMenu({ x, y, items, onClose }) {
+  // En táctil el menú se abre manteniendo el dedo; al levantarlo llega un
+  // toque "de regalo" sobre el fondo que lo cerraría al instante. Se ignora
+  // cualquier toque en el fondo durante los primeros instantes.
+  const openedAt = useRef(Date.now());
+  const closeIfSettled = () => { if (Date.now() - openedAt.current > 350) onClose(); };
+  // Que nunca se salga de la pantalla (importa sobre todo en el celular).
+  const left = Math.min(x, window.innerWidth - 190);
+  const top = Math.min(y, window.innerHeight - 20 - items.length * 38);
   return createPortal(
     <>
-      <div className="context-menu-backdrop" onMouseDown={onClose} />
-      <div className="context-menu" style={{ left: x, top: y }} onMouseDown={(e) => e.stopPropagation()}>
+      <div className="context-menu-backdrop" onPointerDown={closeIfSettled} />
+      <div className="context-menu" style={{ left: Math.max(8, left), top: Math.max(8, top) }} onPointerDown={(e) => e.stopPropagation()}>
         {items.map((item, i) => (
           <button key={i} className="context-menu-item" onClick={() => { item.onClick(); onClose(); }}>
             {item.label}

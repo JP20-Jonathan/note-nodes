@@ -6,6 +6,7 @@ import { monthLabel, shortDateStr } from "../../data/dateUtils.js";
 import { renderInlineMarkdown } from "../miniMarkdown.jsx";
 import { SubPendienteForm } from "./SubPendienteForm.jsx";
 import { SubPendientesWeb } from "./SubPendientesWeb.jsx";
+import { Icon } from "../Icon.jsx";
 
 // Detalle de un pendiente (al tocar su nodo). confirmDone exige un segundo
 // clic antes de marcar hecho (no al desmarcar) — pensado para cuando este
@@ -13,7 +14,7 @@ import { SubPendientesWeb } from "./SubPendientesWeb.jsx";
 // un nodo es más fácil que en el Tablero (ver App.jsx, detailSource).
 export function ItemDetailPopover({
   item, projects, subPendientes, currentMonthKey, currentWeekStart, todayStr,
-  onClose, onToggleDone, onEdit, onDelete, onRenew, onAddSubPendiente, onDeleteSubPendiente, onEditSubPendiente, confirmDone,
+  onClose, onToggleDone, onEdit, onDelete, onRenew, onAddSubPendiente, onDeleteSubPendiente, onEditSubPendiente, onToggleSubPendienteDone, confirmDone,
 }) {
   const [armedConfirm, setArmedConfirm] = useState(false);
   const [addingSub, setAddingSub] = useState(false);
@@ -38,7 +39,15 @@ export function ItemDetailPopover({
   const tip = getTipificado(item.tipificado);
   const overdue = isOverdue(item, currentMonthKey, currentWeekStart);
   const needsConfirm = confirmDone && !item.done;
+  // subs: TODOS los subpendientes (incluidos los hechos) — el contador de
+  // abajo necesita el total real para mostrar hechos/total. visibleSubs es
+  // lo que de verdad se dibuja (filas, red de SubPendientesWeb): un
+  // subpendiente hecho desaparece de la vista apenas se marca, igual que un
+  // pendiente completo se va a "Completados" — solo su huella queda en el
+  // contador.
   const subs = subPendientes || [];
+  const visibleSubs = subs.filter((sub) => !sub.done);
+  const doneCount = subs.length - visibleSubs.length;
 
   function handleToggleDoneClick() {
     if (needsConfirm && !armedConfirm) { setArmedConfirm(true); return; }
@@ -72,11 +81,13 @@ export function ItemDetailPopover({
     }
     function onUp() {
       dragEndedRef.current = true;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     }
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   function handleBackdropClick() {
@@ -95,8 +106,8 @@ export function ItemDetailPopover({
 
   return (
     <div className="modal-backdrop" onClick={handleBackdropClick}>
-      {showWeb && subs.length > 0 && modalRect && (
-        <SubPendientesWeb subPendientes={subs} pendienteRect={modalRect} onClose={() => setShowWeb(false)} onEditSubPendiente={(id, data) => onEditSubPendiente(id, item.id, data)} />
+      {showWeb && visibleSubs.length > 0 && modalRect && (
+        <SubPendientesWeb subPendientes={visibleSubs} pendienteRect={modalRect} onClose={() => setShowWeb(false)} onEditSubPendiente={(id, data) => onEditSubPendiente(id, item.id, data)} />
       )}
       <div
         ref={modalRef}
@@ -105,8 +116,8 @@ export function ItemDetailPopover({
         style={showWeb && modalPos ? { position: "fixed", left: modalPos.x, top: modalPos.y, margin: 0 } : undefined}
       >
         <div
-          style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, cursor: showWeb ? "grab" : undefined }}
-          onMouseDown={handleHeaderMouseDown}
+          style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, cursor: showWeb ? "grab" : undefined, touchAction: showWeb ? "none" : undefined }}
+          onPointerDown={handleHeaderMouseDown}
         >
           <h3 className="pnd-serif" style={{ margin: 0, fontSize: 16 }}>{item.name}</h3>
           <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
@@ -116,9 +127,9 @@ export function ItemDetailPopover({
               aria-label="Añadir subpendiente"
               title="Añadir subpendiente"
             >
-              +
+              <Icon name="plus" size={16} />
             </button>
-            <button className="btn icon-btn" onClick={onClose} aria-label="Cerrar">✕</button>
+            <button className="btn icon-btn" onClick={onClose} aria-label="Cerrar"><Icon name="close" size={16} /></button>
           </div>
         </div>
         <div className="item-meta">
@@ -140,9 +151,9 @@ export function ItemDetailPopover({
           <SubPendienteForm onSubmit={handleAddSub} onCancel={() => setAddingSub(false)} />
         )}
 
-        {subs.length > 0 && (
+        {visibleSubs.length > 0 && (
           <ul className="subpendiente-list">
-            {subs.map((sub) => (
+            {visibleSubs.map((sub) => (
               <li key={sub.id} className="subpendiente-row">
                 <div className="subpendiente-row-body">
                   <div className="subpendiente-row-name">{sub.name}</div>
@@ -150,12 +161,21 @@ export function ItemDetailPopover({
                 </div>
                 <button
                   type="button"
+                  className="icon-btn subpendiente-row-done"
+                  onClick={() => onToggleSubPendienteDone(sub.id, item.id)}
+                  aria-label={`Marcar hecho subpendiente ${sub.name}`}
+                  title="Marcar hecho"
+                >
+                  <Icon name="check" size={15} strokeWidth={2.2} />
+                </button>
+                <button
+                  type="button"
                   className="icon-btn subpendiente-row-del"
                   onClick={() => onDeleteSubPendiente(sub.id, item.id)}
                   aria-label={`Eliminar subpendiente ${sub.name}`}
                   title="Eliminar subpendiente"
                 >
-                  🗑
+                  <Icon name="trash" size={15} />
                 </button>
               </li>
             ))}
@@ -168,19 +188,25 @@ export function ItemDetailPopover({
             onClick={handleToggleDoneClick}
             onBlur={() => setArmedConfirm(false)}
           >
-            {item.done ? "Marcar pendiente" : armedConfirm ? "¿Seguro? Sí, marcar hecho" : "✓ Marcar hecho"}
+            {!item.done && !armedConfirm && <Icon name="check" size={15} strokeWidth={2.2} />}
+            {item.done ? "Marcar pendiente" : armedConfirm ? "¿Seguro? Sí, marcar hecho" : "Marcar hecho"}
           </button>
-          {overdue && <button className="btn btn-ghost" onClick={() => onRenew(item.id)}>↻ Renovar</button>}
-          <button className="btn btn-ghost" onClick={() => onEdit(item)}>✎ Editar</button>
-          <button className="btn btn-ghost" onClick={() => onDelete(item.id)}>🗑 Eliminar</button>
+          {overdue && <button className="btn btn-ghost" onClick={() => onRenew(item.id)}><Icon name="refresh" size={15} /> Renovar</button>}
+          <button className="btn btn-ghost" onClick={() => onEdit(item)}><Icon name="edit" size={15} /> Editar</button>
+          <button className="btn btn-ghost" onClick={() => onDelete(item.id)}><Icon name="trash" size={15} /> Eliminar</button>
           {subs.length > 0 && (
             <button
               type="button"
               className="subpendiente-count-badge"
               onClick={handleToggleWeb}
-              title={`Ver ${subs.length} subpendiente${subs.length === 1 ? "" : "s"} conectado${subs.length === 1 ? "" : "s"}`}
+              disabled={visibleSubs.length === 0}
+              title={
+                visibleSubs.length > 0
+                  ? `Ver ${visibleSubs.length} subpendiente${visibleSubs.length === 1 ? "" : "s"} pendiente${visibleSubs.length === 1 ? "" : "s"} conectado${visibleSubs.length === 1 ? "" : "s"}`
+                  : "Todos los subpendientes están hechos"
+              }
             >
-              {subs.length}
+              {doneCount}/{subs.length}
             </button>
           )}
         </div>
