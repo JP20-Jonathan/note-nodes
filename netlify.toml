@@ -1,0 +1,44 @@
+# Despliegue en Netlify. En el panel del sitio hay que definir dos variables
+# de entorno (Site configuration -> Environment variables):
+#   VITE_SUPABASE_URL  y  VITE_SUPABASE_ANON_KEY
+# (las mismas del archivo .env local). No van en este archivo.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# La app es de una sola página: cualquier ruta sirve index.html.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+# Cabeceras de seguridad para todo el sitio.
+# - Content-Security-Policy: el navegador solo carga código, estilos e
+#   imágenes del propio sitio, y solo se conecta a Supabase. Si algún día se
+#   colara un script ajeno, no podría ejecutarse ni mandar tus datos a otro
+#   servidor. ('unsafe-inline' en estilos es por los atributos style que usa
+#   React; no permite scripts en línea.)
+# - frame-ancestors / X-Frame-Options: nadie puede incrustar la app en otra
+#   página para engañarte con clics.
+# - X-Robots-Tag: los buscadores no la indexan.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https://*.supabase.co wss://*.supabase.co; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'"
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()"
+    Strict-Transport-Security = "max-age=63072000; includeSubDomains"
+    Cross-Origin-Opener-Policy = "same-origin"
+    X-Robots-Tag = "noindex, nofollow, noarchive"
+
+# Los archivos de /assets llevan un hash en el nombre: se pueden cachear para siempre.
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"

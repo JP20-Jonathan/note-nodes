@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { markdownToEditableHtml, editableHtmlToMarkdown, escapeHtml } from "../miniMarkdown.jsx";
-import { CATEGORIES } from "../../data/categories.js";
+import { UNCATEGORIZED_ID } from "../../data/categories.js";
 import { TIPIFICADOS } from "../../data/tipificados.js";
+import { Icon } from "../Icon.jsx";
+import { storage } from "../../lib/storage.js";
 
 // "Nota rápida" tipo portapapeles — vive FUERA del grafo (fixed al viewport),
 // pensada para el espacio de fondo que hoy no se usa para nada. A diferencia
@@ -19,7 +21,7 @@ import { TIPIFICADOS } from "../../data/tipificados.js";
 // para guardar el borrador o convertir a pendiente — nunca lo reescribimos
 // desde React mientras se edita.
 const DRAFT_KEY = "nn-clipboard-draft";
-const DEFAULT_CATEGORY = CATEGORIES[0].id; // "sin_categorizar"
+const DEFAULT_CATEGORY = UNCATEGORIZED_ID;
 const DEFAULT_TIPIFICADO = "sin_tipificar";
 // Cuánto esperar sin teclear antes de mandar el borrador a la base — no en
 // cada tecla, para no saturar de escrituras; igual se fuerza un guardado
@@ -27,7 +29,7 @@ const DEFAULT_TIPIFICADO = "sin_tipificar";
 const SAVE_DEBOUNCE_MS = 600;
 
 function loadDraft() {
-  try { return localStorage.getItem(DRAFT_KEY) || ""; } catch (e) { return ""; }
+  try { return storage.getItem(DRAFT_KEY) || ""; } catch (e) { return ""; }
 }
 
 // El primer renglón CON TEXTO es el nombre del pendiente (sin marcado —
@@ -46,10 +48,13 @@ function splitComposerText(markdown) {
   return { name, notes: notes || null };
 }
 
-export function ClipboardComposer({ draft, onSaveDraft, onConvert }) {
+export function ClipboardComposer({ categories, draft, onSaveDraft, onConvert }) {
   const [collapsed, setCollapsed] = useState(true);
   const [hasContent, setHasContent] = useState(() => !!(draft?.text || loadDraft()).trim());
-  const [category, setCategory] = useState(DEFAULT_CATEGORY);
+  const [chosenCategory, setCategory] = useState(DEFAULT_CATEGORY);
+  // Si la categoría elegida se elimina mientras la nota rápida está abierta,
+  // vuelve sola a "Sin categorizar".
+  const category = categories.some((c) => c.id === chosenCategory) ? chosenCategory : DEFAULT_CATEGORY;
   const [tipificado, setTipificado] = useState(DEFAULT_TIPIFICADO);
   const [deadline, setDeadline] = useState("");
   const [showDeadline, setShowDeadline] = useState(false);
@@ -85,8 +90,8 @@ export function ClipboardComposer({ draft, onSaveDraft, onConvert }) {
     const text = currentText();
     setHasContent(!!text.trim());
     try {
-      if (text.trim()) localStorage.setItem(DRAFT_KEY, text);
-      else localStorage.removeItem(DRAFT_KEY);
+      if (text.trim()) storage.setItem(DRAFT_KEY, text);
+      else storage.removeItem(DRAFT_KEY);
     } catch (e) { /* sin persistencia esta vez */ }
     return text;
   }
@@ -174,7 +179,7 @@ export function ClipboardComposer({ draft, onSaveDraft, onConvert }) {
     setTipificado(DEFAULT_TIPIFICADO);
     setDeadline("");
     setShowDeadline(false);
-    try { localStorage.removeItem(DRAFT_KEY); } catch (e) { /* sin persistencia esta vez */ }
+    try { storage.removeItem(DRAFT_KEY); } catch (e) { /* sin persistencia esta vez */ }
     onSaveDraft?.(""); // borra la fila is_draft en la base — queda limpio para la próxima nota
     setCollapsed(true);
   }
@@ -182,7 +187,7 @@ export function ClipboardComposer({ draft, onSaveDraft, onConvert }) {
   if (collapsed) {
     return (
       <button type="button" className="clipboard-composer-tab" onClick={() => setCollapsed(false)}>
-        📋 Nota rápida{hasContent ? " •" : ""}
+        <Icon name="note" size={16} /> Nota rápida{hasContent ? " •" : ""}
       </button>
     );
   }
@@ -192,7 +197,7 @@ export function ClipboardComposer({ draft, onSaveDraft, onConvert }) {
       <div className="clipboard-composer-clip" />
       <div className="clipboard-composer-head">
         <span>Nota rápida</span>
-        <button type="button" className="clipboard-composer-min" onClick={handleMinimize} title="Minimizar">—</button>
+        <button type="button" className="clipboard-composer-min" onClick={handleMinimize} title="Minimizar" aria-label="Minimizar"><Icon name="minus" size={14} /></button>
       </div>
       <div className="clipboard-composer-toolbar">
         <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={toggleBold} title="Negrilla (Cmd/Ctrl+B)"><strong>N</strong></button>
@@ -213,7 +218,7 @@ export function ClipboardComposer({ draft, onSaveDraft, onConvert }) {
       <div className="clipboard-composer-footer">
         <div className="clipboard-composer-fields">
           <select className="clipboard-composer-select" value={category} onChange={(e) => setCategory(e.target.value)} title="Categoría">
-            {CATEGORIES.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
+            {categories.map((c) => <option key={c.id} value={c.id}>{c.label}</option>)}
           </select>
           <select className="clipboard-composer-select" value={tipificado} onChange={(e) => setTipificado(e.target.value)} title="Tipificado">
             {TIPIFICADOS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}

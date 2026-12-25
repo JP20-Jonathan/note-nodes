@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="40%" r="80%"><stop offset="0" stop-color="#1A2542"/><stop offset="1" stop-color="#05070C"/></radialGradient>
+    <radialGradient id="sun" cx="36%" cy="30%" r="78%"><stop offset="0" stop-color="#fff"/><stop offset=".3" stop-color="#FBE6A6"/><stop offset=".7" stop-color="#F5D67B"/><stop offset="1" stop-color="#A86A12"/></radialGradient>
+    <radialGradient id="corona" cx="50%" cy="50%" r="50%"><stop offset=".4" stop-color="#F5D67B" stop-opacity=".45"/><stop offset="1" stop-color="#F5D67B" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <g stroke-width="10" stroke-linecap="round" fill="none" opacity=".85">
+    <path d="M256 256 L120 150" stroke="#D65DB1"/><path d="M256 256 L400 160" stroke="#4FA6A0"/><path d="M256 256 L256 420" stroke="#5B7FBF"/>
+  </g>
+  <circle cx="256" cy="256" r="150" fill="url(#corona)"/>
+  <circle cx="256" cy="256" r="74" fill="url(#sun)"/>
+  <circle cx="120" cy="150" r="34" fill="#D65DB1"/><circle cx="400" cy="160" r="34" fill="#4FA6A0"/><circle cx="256" cy="420" r="34" fill="#5B7FBF"/>
+  <g fill="#fff" opacity=".45"><circle cx="109" cy="139" r="10"/><circle cx="389" cy="149" r="10"/><circle cx="245" cy="409" r="10"/></g>
+</svg>

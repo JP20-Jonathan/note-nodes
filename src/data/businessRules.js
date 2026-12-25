@@ -8,13 +8,13 @@
 // ===========================================================
 import { addDaysToDateStr } from "./dateUtils.js";
 import { getTipificado } from "./tipificados.js";
-import { PROJECT_FIELD_BY_CATEGORY } from "./categories.js";
+import { projectFieldFor } from "./categories.js";
 
 // De qué categoría sale la lista de proyectos/áreas de un pendiente —
-// normalmente la misma, salvo Diseño, que usa los proyectos de
-// "Proyectos Propios" (ver PROJECT_FIELD_BY_CATEGORY).
+// normalmente la misma, salvo que tome prestados los de otra (ver
+// projectField en categories.js).
 export function projectSourceCategory(categoryId) {
-  return PROJECT_FIELD_BY_CATEGORY[categoryId]?.sourceCategory || categoryId;
+  return projectFieldFor(categoryId)?.sourceCategory || categoryId;
 }
 
 export function projectNameFor(projects, item) {
@@ -42,7 +42,7 @@ export function isDuplicateTitle(items, name, excludeId = null) {
 // Nota Rápida: a qué apunta el texto que escribiste — ¿menciona el título de
 // un pendiente activo YA EXISTENTE? (la nota se vuelve subpendiente de ese).
 // ¿O menciona una categoría, sola o con su proyecto/área pegado con "/"
-// (ej. "cesde/frontend")? (la nota se vuelve un pendiente nuevo ahí). Gana
+// (ej. "estudio/frontend")? (la nota se vuelve un pendiente nuevo ahí). Gana
 // lo que aparezca MÁS TEMPRANO en el texto (índice más bajo) — no el orden
 // en que se revisan los candidatos acá abajo, por eso se comparan los 3
 // tipos de candidato por índice en vez de devolver apenas se encuentra el
@@ -72,7 +72,7 @@ export function matchQuickNoteTarget(text, { items, categories, projects }) {
   categories.forEach((cat) => {
     const catIdx = haystack.indexOf(cat.label.toLowerCase());
     if (catIdx === -1) return;
-    const projectField = PROJECT_FIELD_BY_CATEGORY[cat.id];
+    const projectField = cat.projectField;
     if (projectField) {
       const pool = projects[projectField.sourceCategory] || [];
       const afterCat = text.slice(catIdx + cat.label.length);
@@ -89,7 +89,7 @@ export function matchQuickNoteTarget(text, { items, categories, projects }) {
   // Proyecto/área mencionado SOLO, sin el nombre de su categoría antes —
   // igual cuenta, infiere la categoría dueña.
   categories.forEach((cat) => {
-    const projectField = PROJECT_FIELD_BY_CATEGORY[cat.id];
+    const projectField = cat.projectField;
     if (!projectField) return;
     const pool = projects[projectField.sourceCategory] || [];
     pool.forEach((proj) => {
@@ -102,15 +102,6 @@ export function matchQuickNoteTarget(text, { items, categories, projects }) {
   return { type: best.type, itemId: best.itemId, categoryId: best.categoryId, projectId: best.projectId };
 }
 
-// Si un deadline cae dentro de una semana dada (lunes a domingo, 7 días
-// desde weekStart) — se usa para que el glow/resaltado de "esta semana" o
-// "próxima semana" en el Árbol también atrape pendientes que tienen esa
-// fecha límite aunque su tipificado sea otro (ej. "importantísimas" con
-// vencimiento esta semana), no solo los que están tipificados así.
-export function isDueInWeek(deadline, weekStart) {
-  if (!deadline || !weekStart) return false;
-  return deadline >= weekStart && deadline <= addDaysToDateStr(weekStart, 6);
-}
 
 // Un pendiente está atrasado cuando el período al que está anclado
 // (anchorMonth para los tipificados de mes, anchorWeek para los de semana)
@@ -124,6 +115,35 @@ export function isOverdue(item, currentMonthKey, currentWeekStart) {
   if (scope === "week") return !!item.anchorWeek && item.anchorWeek < currentWeekStart;
   return false;
 }
+
+// ---- Color de temporalidad ----
+// ÚNICO lugar que decide de qué color se ve un pendiente: el punto del
+// Tablero (Temporalidad y Backlog), el anillo del pendiente y de sus
+// subpendientes en el Árbol, y la leyenda de colores. Antes cada uno tenía
+// su propia regla y se contradecían (el punto del Tablero dependía de la
+// posición en la columna y de la fecha límite). Cada color = una
+// temporalidad; la fecha límite NO cambia el color (tiene su propia
+// etiqueta "vence ...").
+//   atrasado  -> rojo titilando (y creciendo un poco en el Árbol)
+//   urgentes  -> rojo fijo
+//   importantisimas -> amarillo
+//   esta_semana, en_curso -> verde
+//   todo lo demás (próxima semana, este mes, próximo mes, sin tipificar) -> gris
+export function temporalidadNivel(item, currentMonthKey, currentWeekStart) {
+  if (isOverdue(item, currentMonthKey, currentWeekStart)) return "atrasado";
+  if (item.tipificado === "urgentes") return "rojo";
+  if (item.tipificado === "importantisimas") return "amarillo";
+  if (item.tipificado === "esta_semana" || item.tipificado === "en_curso") return "verde";
+  return "gris";
+}
+
+export const TEMPORALIDAD_COLOR = {
+  atrasado: "var(--sema-red)",
+  rojo: "var(--sema-red)",
+  amarillo: "var(--sema-yellow)",
+  verde: "var(--sema-green)",
+  gris: "var(--sema-gray)",
+};
 
 // Ancla (anchorMonth/anchorWeek) que le corresponde a un tipificado hoy —
 // se usa tanto al crear/editar (ItemFormModal) como al reasignar por
