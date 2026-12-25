@@ -36,7 +36,7 @@ export function AuthScreen({ recovery = false, onRecoveryDone }) {
       } else if (mode === "forgot") {
         const { error: err } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
         if (err) throw err;
-        setNotice("Si ese correo tiene cuenta, te llegará un enlace para elegir una contraseña nueva.");
+        setNotice("Enviamos un enlace a tu dirección de correo electrónico para restablecer la contraseña.");
       } else if (mode === "recovery") {
         const { error: err } = await supabase.auth.updateUser({ password });
         if (err) throw err;

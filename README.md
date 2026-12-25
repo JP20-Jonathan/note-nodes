@@ -6,10 +6,12 @@ Gestor de tareas personal que muestra los pendientes como un árbol de nodos nav
 
 ## Demo en vivo
 
-Enlace pendiente de publicar. La demo no pide cuenta: usa datos de ejemplo que viven solo en la pestaña y nunca llegan a la base de datos.
+**[Probar la demo](https://note-nodes.netlify.app/demo)**: no pide cuenta. Usa datos de ejemplo que viven solo en la pestaña y nunca llegan a la base de datos; al recargar vuelve a empezar.
 
-- `/demo`: con datos de ejemplo.
-- `/demo/nuevo`: desde cero, para ver el primer uso.
+- [Con datos de ejemplo](https://note-nodes.netlify.app/demo)
+- [Desde cero](https://note-nodes.netlify.app/demo/nuevo), para ver el primer uso: elegir qué organizar.
+
+Funciona también en el celular.
 
 ## Por qué lo construí
 
